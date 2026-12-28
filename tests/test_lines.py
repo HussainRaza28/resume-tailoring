@@ -38,10 +38,22 @@ def test_words_that_repeat_are_told_apart_by_what_comes_before():
     assert library.line.where == "Experience, Springfield Public Library"
 
 
-def test_other_text_opens_the_source_at_its_line():
+def test_any_other_text_is_edited_as_its_row_of_latex():
     assert "Jordan Sample" in source_row(locate(SAMPLE, "Jordan Sample"))
     assert "github.com/jordan-sample" in source_row(locate(SAMPLE, "github.com/jordan-sample"))
     assert "\\section{Technical Skills}" in source_row(locate(SAMPLE, "Technical Skills"))
+    name = locate(SAMPLE, "Jordan Sample").line
+    assert name.latex and "Jordan Sample" in name.text
+    out = set_line(SAMPLE, name.id, name.text, name.text.replace("Jordan", "Jo"))
+    assert out == SAMPLE.replace("Jordan Sample", "Jo Sample", 1)
+    with pytest.raises(LineMoved):
+        set_line(out, name.id, name.text, "x")
+
+
+def test_a_template_it_does_not_know_can_still_be_edited_by_clicking():
+    tex = "\\documentclass{article}\n\\begin{document}\n  Sam Example wrote this.\n\\end{document}\n"
+    line = locate(tex, "Sam Example").line
+    assert set_line(tex, line.id, line.text, "Sam wrote it.") == tex.replace("Sam Example wrote this.", "Sam wrote it.")
 
 
 def test_editing_a_line_changes_only_that_line():

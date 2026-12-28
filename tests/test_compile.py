@@ -24,6 +24,7 @@ from app.core.compile import (
     compile_tex,
     count_pages,
     find_tectonic,
+    first_error,
     summarize_log,
 )
 from app.core.tex import SetText, TexDoc
@@ -107,6 +108,14 @@ def test_log_summary_keeps_error_lines():
     log = "This is XeTeX\n! Undefined control sequence.\nl.7 \\pdfglyphtounicode\nmore\n"
     assert summarize_log(log) == "! Undefined control sequence. | l.7 \\pdfglyphtounicode"
     assert summarize_log("a\nb\nc") == "a | b | c"
+
+
+def test_first_error_says_what_and_where():
+    log = ("note: Running TeX ...\nerror: resume.tex:95: Undefined control sequence\n"
+           "error: halted on potentially-recoverable error as specified\n! Undefined control sequence.\nl.95 \\oops\n")
+    assert first_error(log) == ("Undefined control sequence", 95)
+    assert first_error("! Missing $ inserted.\nl.3 a_b\n") == ("Missing $ inserted.", None)
+    assert first_error("a\nb") == ("a | b", None)
 
 
 def test_count_pages():

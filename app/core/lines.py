@@ -3,8 +3,8 @@
 The page is a picture of the PDF with its text on top. A click sends the words
 under it, and ``locate`` finds the piece of the source they came from: a
 bullet, a skills line, a date, a title. Words outside those pieces (the name,
-the links, a section title) come back as a line number in the source, so the
-source opens in the right place.
+the links, a section title, or anything in a template Tailor doesn't know) come
+back as their whole row of LaTeX.
 """
 
 from __future__ import annotations
@@ -38,7 +38,7 @@ class Line(BaseModel):
 
 
 class Place(BaseModel):
-    """What a click landed on: a line to edit in place, or a line number in the source (1-based)."""
+    """What a click landed on. ``source_line`` is set (1-based) when the line is a whole row of the source."""
 
     line: Line | None = None
     source_line: int | None = None
@@ -70,6 +70,14 @@ def page_lines(tex: str) -> list[Line]:
     return [_line(doc, slot) for slot in doc.slots]
 
 
+ROW = "row:"
+
+
+def _row_place(tex: str, index: int) -> Place:
+    line = Line(id=f"{ROW}{index}", kind="field", where=f"LaTeX, line {index + 1}", text=tex.splitlines()[index].strip(), latex=True)
+    return Place(line=line, source_line=index + 1)
+
+
 def _letters(text: str) -> str:
     return "".join(c for c in unicodedata.normalize("NFKC", text).lower() if c.isalnum())
 
@@ -96,19 +104,26 @@ def locate(tex: str, clicked: str, above: str = "") -> Place:
     for i in range(first, len(rows)):
         text = _letters(readable(rows[i]))
         if wanted in text:
-            return Place(source_line=i + 1)
+            return _row_place(tex, i)
         if len(text) > best_length and text in wanted:
-            best, best_length = i + 1, len(text)
-    return Place(source_line=best)
+            best, best_length = i, len(text)
+    return Place() if best is None else _row_place(tex, best)
 
 
 def set_line(tex: str, line_id: str, was: str, text: str) -> str:
     """The source with one line changed. Empty text removes a bullet and empties any other line."""
+    text = text.strip()
+    if line_id.startswith(ROW):
+        rows = tex.splitlines(keepends=True)
+        index = int(line_id[len(ROW):])
+        if index >= len(rows) or rows[index].strip() != was:
+            raise LineMoved()
+        rows[index] = rows[index].replace(was, text, 1)
+        return "".join(rows)
     doc = TexDoc.parse(tex)
     slot = doc.slot(line_id)
     if slot is None or _line(doc, slot).text != was:
         raise LineMoved()
-    text = text.strip()
     if not text and slot.kind == BULLET and slot.line is not None:
         start, end = slot.line
         return tex[:start] + tex[end:]

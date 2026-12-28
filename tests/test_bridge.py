@@ -295,7 +295,7 @@ def test_click_edit_add_and_history(ready):
 
 def test_any_source_can_be_saved_and_the_page_says_what_latex_thinks(ready, monkeypatch):
     def refuse(_tex, _t):
-        raise compiler.CompileFailed("! Undefined control sequence.", "log")
+        raise compiler.CompileFailed("", "error: resume.tex:1: Undefined control sequence")
 
     monkeypatch.setattr(compiler, "compile_tex", refuse)
     ready.ok("save_source", doc="base", text="\\begin{document}\\oops\\end{document}")
@@ -419,5 +419,6 @@ def test_a_real_page_from_a_real_edit(h, tmp_path):
     assert page["pages"] == 1 and base64.b64decode(page["pdf"]).startswith(b"%PDF")
     broken = h.ok("source", doc=doc).replace("Budget Bot", "\\nosuchcommand", 1)
     h.ok("save_source", doc=doc, text=broken)
-    assert "Undefined control sequence" in h.ok("page_pdf", doc=doc)["error"]
+    broken = h.ok("page_pdf", doc=doc)
+    assert broken["error"] == "Undefined control sequence" and broken["error_line"] > 1
     assert h.err("export_pdf", doc=doc, dir=str(tmp_path))["kind"] == "tectonic_failed"

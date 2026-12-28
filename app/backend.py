@@ -548,15 +548,17 @@ class Backend:
         return self.docs.text(doc)
 
     def page_pdf(self, doc: str) -> dict:
-        """The document's PDF, base64-encoded. ``error`` says why when LaTeX refuses the source."""
+        """The document's PDF, base64-encoded. When LaTeX refuses the source, ``error`` says why and on which line."""
         text, head = self.docs.text(doc), self.docs.head(doc)
         try:
             out = self._compile(text)
         except compiler.CompileFailed as e:
-            return {"version": head, "pdf": None, "pages": None, "error": e.summary}
+            reason, line = compiler.first_error(e.log)
+            return {"version": head, "pdf": None, "pages": None, "error": reason, "error_line": line}
         if head is not None:
             self.db.set_pages(head, out.pages)
-        return {"version": head, "pdf": base64.b64encode(out.pdf).decode(), "pages": out.pages, "error": None}
+        return {"version": head, "pdf": base64.b64encode(out.pdf).decode(), "pages": out.pages, "error": None,
+                "error_line": None}
 
     def _saved(self, doc: str) -> dict:
         self.db.touch_application(doc)

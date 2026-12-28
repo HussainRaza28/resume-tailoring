@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import io
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -155,6 +156,15 @@ def summarize_log(log: str) -> str:
     if not found:
         found = [line.strip() for line in lines[-4:]]
     return " | ".join(found)
+
+
+def first_error(log: str) -> tuple[str, int | None]:
+    """The first thing LaTeX refused, in its own words, and the line of the resume it's on."""
+    m = re.search(rf"^error: {re.escape(RESUME_FILE)}:(\d+): (.+)$", log, re.MULTILINE)
+    if m:
+        return m.group(2).strip(), int(m.group(1))
+    m = re.search(r"^(?:! |error: )(.+)$", log, re.MULTILINE)
+    return (m.group(1).strip() if m else summarize_log(log)), None
 
 
 def compile_tex(tex: str, tectonic: Path | None = None) -> CompileOutput:
