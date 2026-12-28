@@ -1,10 +1,12 @@
-"""A small reply shape for the provider tests.
+"""A small reply shape for the provider tests: a strict schema with a nested list."""
 
-The provider tests only need some strict schema with a nested list. This one
-has the company, role and red flags fields, as the Diagnose reply does.
-"""
+from app.core.chat import Strict
 
-from app.core.schemas import RedFlag, Strict
+
+class RedFlag(Strict):
+    flag: str
+    why: str
+    section: str
 
 
 class SampleReply(Strict):

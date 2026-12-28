@@ -12,8 +12,10 @@ come from ``claude --help``:
 - ``--tools ""`` turns off the built-in tools: a step only needs an answer.
 - ``--no-session-persistence`` keeps these runs out of the user's session list.
 
-The prompt goes in on standard input rather than as an argument, so a long
-posting can't run into a command-line length limit.
+The prompt, and everything it draws on, goes in on standard input rather than as
+an argument, so long notes or a long posting can't run into a command-line
+length limit (about 8,000 characters for a .cmd file on Windows). A message with
+pictures goes in as one JSON line, with ``--input-format stream-json``.
 
 ``ANTHROPIC_API_KEY`` and ``ANTHROPIC_AUTH_TOKEN`` are removed from the child's
 environment. Either one would make ``claude`` bill an API account instead of
@@ -39,7 +41,7 @@ from app.providers.base import (
     Usage,
 )
 from app.providers.cli_paths import find_command
-from app.providers.watchdog import Watchdog, kill_tree
+from app.providers.watchdog import Watchdog, kill_tree, stop_on_cancel
 
 DEFAULT_MODEL = "sonnet"
 TIMEOUT_SECONDS = 600
@@ -120,13 +122,15 @@ class ClaudeCodeProvider(Provider):
             "--verbose",
             "--include-partial-messages",
             "--model", self.model,
-            "--system-prompt", f"{request.system}\n\n{request.context}",
+            "--system-prompt", request.system,
             "--json-schema", json.dumps(request.json_schema()),
             "--tools", "",
             "--no-session-persistence",
         ]
         if self.effort:
             args += ["--effort", self.effort]
+        if request.images:
+            args += ["--input-format", "stream-json"]
         return args
 
     def _send(self, request: CompletionRequest, on_delta: DeltaSink) -> RawReply:
@@ -151,10 +155,10 @@ class ClaudeCodeProvider(Provider):
                 )
             except FileNotFoundError as e:
                 raise ClaudeCodeMissing() from e
-            proc.stdin.write(request.user + "\n\nReply with JSON only.")
+            proc.stdin.write(stdin_text(request))
             proc.stdin.close()
             result = None
-            with Watchdog(proc, TIMEOUT_SECONDS, IDLE_SECONDS) as watchdog:
+            with Watchdog(proc, TIMEOUT_SECONDS, IDLE_SECONDS) as watchdog, stop_on_cancel(proc):
                 for line in proc.stdout:
                     watchdog.alive()
                     event = _parse_line(line)
@@ -177,6 +181,19 @@ class ClaudeCodeProvider(Provider):
             errors.seek(0)
             stderr = errors.read()
         return _reply_from_result(result, stderr, self.model)
+
+
+def stdin_text(request: CompletionRequest) -> str:
+    """What goes in on standard input: the prompt as text, or as one JSON message when it has pictures."""
+    text = f"{request.context}\n\n{request.user}\n\nReply with JSON only."
+    if not request.images:
+        return text
+    content = [
+        {"type": "image", "source": {"type": "base64", "media_type": i.media_type, "data": i.data}}
+        for i in request.images
+    ]
+    content.append({"type": "text", "text": text})
+    return json.dumps({"type": "user", "message": {"role": "user", "content": content}}) + "\n"
 
 
 def _parse_line(line: str) -> dict | None:

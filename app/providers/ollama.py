@@ -27,7 +27,7 @@ NOT_RUNNING = "Ollama is not running. Start the Ollama app, then try again."
 # Local models answer slowly, so the read timeout is generous.
 TIMEOUT = httpx2.Timeout(600.0, connect=5.0)
 # Ollama's default context is small. The resume, posting and instructions need more.
-CONTEXT_TOKENS = 16384
+CONTEXT_TOKENS = 32768
 
 
 class OllamaProvider(Provider):
@@ -39,13 +39,16 @@ class OllamaProvider(Provider):
         self.host = host.rstrip("/")
 
     def _body(self, request: CompletionRequest) -> dict:
+        message: dict = {"role": "user", "content": request.user}
+        if request.images:
+            message["images"] = [i.data for i in request.images]
         return {
             "model": self.model,
             "stream": True,
             "format": request.json_schema(),
             "messages": [
                 {"role": "system", "content": f"{request.system}\n\n{request.context}\n\nReply with JSON only."},
-                {"role": "user", "content": request.user},
+                message,
             ],
             "options": {"num_ctx": CONTEXT_TOKENS},
         }

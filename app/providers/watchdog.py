@@ -18,6 +18,10 @@ import subprocess
 import sys
 import threading
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
+
+from app.providers.base import Cancelled
 
 
 def kill_tree(proc: subprocess.Popen) -> None:
@@ -37,6 +41,17 @@ def kill_tree(proc: subprocess.Popen) -> None:
         proc.kill()
     except OSError:
         pass
+
+
+@contextmanager
+def stop_on_cancel(proc: subprocess.Popen) -> Iterator[None]:
+    """Stop the command when the person presses Stop, instead of leaving it running unseen."""
+    try:
+        yield
+    except Cancelled:
+        kill_tree(proc)
+        proc.wait()
+        raise
 
 
 class Watchdog:

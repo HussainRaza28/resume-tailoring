@@ -51,7 +51,7 @@ def test_streams_lines_and_counts_usage(stub_factory):
     assert body["model"] == "llama3.2"
     assert body["format"]["additionalProperties"] is False
     assert body["messages"][0]["content"].startswith("Rules.\n\nThe resume.")
-    assert body["options"]["num_ctx"] == 16384
+    assert body["options"]["num_ctx"] == 32768
 
 
 def test_fenced_reply_is_accepted(stub_factory):

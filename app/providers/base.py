@@ -108,18 +108,31 @@ class Usage:
 
 
 @dataclass
+class Image:
+    """A picture sent along with a message, such as a screenshot of a posting."""
+
+    media_type: str  # "image/png", "image/jpeg", "image/webp" or "image/gif"
+    data: str  # base64
+
+
+class Cancelled(Exception):
+    """The person pressed Stop. A text sink raises it, and the provider stops whatever it started."""
+
+
+@dataclass
 class CompletionRequest:
-    # The pipeline step, such as "red_flags". Used in logs and by the Demo provider.
+    # What the call is for, such as "chat". Used in logs and by the Demo provider.
     step: str
     # Fixed instructions. Cached where the provider supports it.
     system: str
-    # Large context that repeats across steps (the base resume). Also cached.
+    # Large context that repeats across a conversation (the resume, the posting). Also cached.
     context: str
     # The message for this step.
     user: str
     # The Pydantic model the reply must match.
     schema: type[BaseModel]
     max_tokens: int = 4096
+    images: list[Image] = field(default_factory=list)
 
     def json_schema(self) -> dict[str, Any]:
         return json_schema(self.schema)

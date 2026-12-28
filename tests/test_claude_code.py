@@ -126,10 +126,11 @@ def test_flags_prompt_and_environment(fake):
     assert argv[argv.index("--model") + 1] == "opus"
     assert argv[argv.index("--effort") + 1] == "low"
     assert argv[argv.index("--tools") + 1] == ""
-    assert argv[argv.index("--system-prompt") + 1] == "Rules.\n\nThe resume."
+    assert argv[argv.index("--system-prompt") + 1] == "Rules."
     schema = json.loads(argv[argv.index("--json-schema") + 1])
     assert schema["additionalProperties"] is False
-    assert rec["stdin"].startswith("The posting.")
+    # The resume goes on standard input: Windows caps a command line at 32,767 characters.
+    assert rec["stdin"].startswith("The resume.\n\nThe posting.") and not any("The resume." in a for a in argv)
     # The plan login is used, never an API key.
     assert "ANTHROPIC_API_KEY" not in rec["env_keys"]
     assert "ANTHROPIC_AUTH_TOKEN" not in rec["env_keys"]
@@ -142,6 +143,31 @@ def test_child_env_drops_api_variables(monkeypatch):
     env = child_env()
     assert "ANTHROPIC_API_KEY" not in env and "ANTHROPIC_AUTH_TOKEN" not in env
     assert env["TAILOR_KEEP"] == "z"
+
+
+@windows_launcher
+def test_a_picture_goes_along_as_a_json_message(fake):
+    from app.providers.base import Image
+
+    ask = request()
+    ask.images = [Image(media_type="image/png", data="aGk=")]
+    ClaudeCodeProvider(command=fake.command).complete(ask)
+    rec = fake.recorded()
+    assert rec["argv"][rec["argv"].index("--input-format") + 1] == "stream-json"
+    picture, text = json.loads(rec["stdin"])["message"]["content"]
+    assert picture["source"] == {"type": "base64", "media_type": "image/png", "data": "aGk="}
+    assert text["text"].startswith("The resume.")
+
+
+@windows_launcher
+def test_stopping_ends_the_command(fake):
+    from app.providers.base import Cancelled
+
+    def stop(_text):
+        raise Cancelled()
+
+    with pytest.raises(Cancelled):
+        ClaudeCodeProvider(command=fake.command).complete(request(), stop)
 
 
 @windows_launcher

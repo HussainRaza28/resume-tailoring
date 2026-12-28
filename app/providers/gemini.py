@@ -7,6 +7,8 @@ Gemini's automatic caching can reuse them from one step to the next.
 
 from __future__ import annotations
 
+import base64
+
 import httpx2
 from google import genai
 from google.genai import errors, types
@@ -57,7 +59,7 @@ class GeminiProvider(Provider):
     def _send(self, request: CompletionRequest, on_delta: DeltaSink) -> RawReply:
         try:
             chunks = self.client.models.generate_content_stream(
-                model=self.model, contents=request.user, config=self._config(request)
+                model=self.model, contents=_contents(request), config=self._config(request)
             )
             text, usage, model, finish = self._read(chunks, on_delta)
         except errors.APIError as e:
@@ -109,6 +111,14 @@ class GeminiProvider(Provider):
             raise map_error(e) from e
         except httpx2.TransportError as e:
             raise Offline() from e
+
+
+def _contents(request: CompletionRequest) -> str | list:
+    """The message: plain text, or the pictures followed by the text."""
+    if not request.images:
+        return request.user
+    pictures = [types.Part.from_bytes(data=base64.b64decode(i.data), mime_type=i.media_type) for i in request.images]
+    return [*pictures, types.Part.from_text(text=request.user)]
 
 
 def map_error(e: errors.APIError) -> ProviderError:

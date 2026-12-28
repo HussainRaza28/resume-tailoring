@@ -67,7 +67,7 @@ class ClaudeApiProvider(Provider):
                 {"type": "text", "text": request.system},
                 {"type": "text", "text": request.context, "cache_control": {"type": "ephemeral"}},
             ],
-            "messages": [{"role": "user", "content": request.user}],
+            "messages": [{"role": "user", "content": _content(request)}],
             "output_config": output_config,
         }
         if self.use_fallbacks:
@@ -106,6 +106,17 @@ class ClaudeApiProvider(Provider):
             cache_write_tokens=u.cache_creation_input_tokens or 0,
         )
         return RawReply(text=text, usage=usage, model=message.model)
+
+
+def _content(request: CompletionRequest) -> str | list[dict]:
+    """The message: plain text, or the pictures followed by the text."""
+    if not request.images:
+        return request.user
+    pictures = [
+        {"type": "image", "source": {"type": "base64", "media_type": i.media_type, "data": i.data}}
+        for i in request.images
+    ]
+    return [*pictures, {"type": "text", "text": request.user}]
 
 
 def _message(e: anthropic.APIError) -> str:

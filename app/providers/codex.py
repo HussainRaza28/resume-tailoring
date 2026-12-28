@@ -26,6 +26,7 @@ environment, so Codex uses the ChatGPT sign-in, not an API key.
 
 from __future__ import annotations
 
+import base64
 import json
 import os
 import subprocess
@@ -35,7 +36,7 @@ from pathlib import Path
 
 from app.providers.base import CompletionRequest, DeltaSink, OtherError, Provider, ProviderError, RawReply, Usage
 from app.providers.cli_paths import find_command
-from app.providers.watchdog import Watchdog
+from app.providers.watchdog import Watchdog, stop_on_cancel
 
 # Empty means Codex's own default model.
 DEFAULT_MODEL = ""
@@ -122,10 +123,14 @@ class CodexProvider(Provider):
         self.chosen_model = model
         self.command = command
 
-    def _args(self, codex: str, workdir: str, schema_path: str, out_path: str) -> list[str]:
+    def _args(
+        self, codex: str, workdir: str, schema_path: str, out_path: str, pictures: list[str] | None = None
+    ) -> list[str]:
         args = [
             codex,
             "exec",
+            # Before the other flags: -i takes every plain argument after it as another picture.
+            *(pictures or []),
             "--json",
             "--skip-git-repo-check",
             "--ephemeral",
@@ -151,10 +156,15 @@ class CodexProvider(Provider):
         ):
             schema_path = str(Path(io_dir) / "schema.json")
             out_path = str(Path(io_dir) / "answer.json")
+            pictures = []
+            for n, image in enumerate(request.images, start=1):
+                picture = Path(io_dir) / f"picture{n}.{image.media_type.split('/')[-1]}"
+                picture.write_bytes(base64.b64decode(image.data))
+                pictures += ["-i", str(picture)]
             Path(schema_path).write_text(json.dumps(request.json_schema()), encoding="utf-8")
             try:
                 proc = subprocess.Popen(
-                    self._args(codex, workdir, schema_path, out_path),
+                    self._args(codex, workdir, schema_path, out_path, pictures),
                     cwd=workdir,
                     env=child_env(),
                     stdin=subprocess.PIPE,
@@ -170,7 +180,7 @@ class CodexProvider(Provider):
             proc.stdin.write(prompt_text(request))
             proc.stdin.close()
             events = EventLog()
-            with Watchdog(proc, TIMEOUT_SECONDS, IDLE_SECONDS) as watchdog:
+            with Watchdog(proc, TIMEOUT_SECONDS, IDLE_SECONDS) as watchdog, stop_on_cancel(proc):
                 for line in proc.stdout:
                     watchdog.alive()
                     events.read(line, on_delta)

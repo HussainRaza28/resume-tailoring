@@ -2,8 +2,7 @@
 
 import pytest
 
-from app.core.schemas import RescoreReply, RewritesReply, ScoreReply
-from tests.sample_schema import SampleReply
+from app.core.chat import ChatReply, FixReply
 from app.providers.base import (
     BadKey,
     BadOutput,
@@ -14,8 +13,9 @@ from app.providers.base import (
     parse_reply,
     with_retries,
 )
-from app.providers.demo import DemoProvider, rewrite_line
+from app.providers.demo import DemoProvider
 from tests.fake_provider import FakeProvider
+from tests.sample_schema import SampleReply
 
 
 def req(step, schema=SampleReply, user="u", context="c"):
@@ -26,19 +26,19 @@ def req(step, schema=SampleReply, user="u", context="c"):
 
 
 def test_schemas_are_strict_and_inline():
-    schema = json_schema(ScoreReply)
+    schema = json_schema(SampleReply)
     assert "$defs" not in schema
     assert "$ref" not in str(schema)
     assert schema["additionalProperties"] is False
     flag = schema["properties"]["red_flags"]["items"]
     assert flag["additionalProperties"] is False
     assert set(flag["required"]) == {"flag", "why", "section"}
-    proposal = json_schema(RewritesReply)["properties"]["rewrites"]["items"]
-    assert set(proposal["required"]) == {"bullet_id", "new_text", "sources", "why"}
+    edit = json_schema(ChatReply)["properties"]["edits"]["items"]
+    assert set(edit["required"]) == {"find", "replace"}
 
 
 def test_every_field_is_required():
-    for model in (ScoreReply, RewritesReply, RescoreReply):
+    for model in (ChatReply, FixReply, SampleReply):
         schema = json_schema(model)
         assert set(schema["required"]) == set(schema["properties"]), model.__name__
 
@@ -99,11 +99,10 @@ def test_retries_give_up_after_three_tries():
 
 
 def test_fake_returns_scripted_replies_in_order():
-    p = FakeProvider().reply("a", {"rewrites": []}).reply("a", {"rewrites": [
-        {"bullet_id": "b1", "new_text": "x", "sources": ["b1"], "why": "y"}]})
-    assert p.complete(req("a", RewritesReply)).data.rewrites == []
-    assert len(p.complete(req("a", RewritesReply)).data.rewrites) == 1
-    assert len(p.complete(req("a", RewritesReply)).data.rewrites) == 1
+    p = FakeProvider().reply("a", {"edits": []}).reply("a", {"edits": [{"find": "x", "replace": "y"}]})
+    assert p.complete(req("a", FixReply)).data.edits == []
+    assert len(p.complete(req("a", FixReply)).data.edits) == 1
+    assert len(p.complete(req("a", FixReply)).data.edits) == 1
     assert p.call_count("a") == 3
 
 
@@ -118,43 +117,31 @@ def test_fake_streams_and_reports_usage():
 
 # -- the Demo provider -----------------------------------------------------
 
-
-def test_demo_score_takes_the_role_from_the_posting_and_counts_the_resume():
-    resume = "- [b1] Cut calls from 12,000 to 3,000\n- [b2] Worked with the team"
-    user = "Read this.\n<job_posting>\nPlatform Intern\nMore\n</job_posting>"
-    out = DemoProvider().complete(req("score", ScoreReply, user, context=resume)).data
-    assert out.role == "Platform Intern"
-    assert len(out.red_flags) == 3
-    assert out.ats_score == 52 + 3 - 6
+SOURCE = "\\resumeItem{Built a Python service}\n\\resumeItem{Worked with the team on backend tasks}"
 
 
-def test_demo_rewrites_only_vague_bullets():
-    user = "[b2] (Northwind) Built a Python service\n[b5] (Northwind) Worked with the team on backend tasks\n"
-    out = DemoProvider().complete(req("rewrite", RewritesReply, user)).data.rewrites
-    assert [p.bullet_id for p in out] == ["b2", "b5"]
-    assert out[0].new_text == "Built a Python service" and out[0].why == ""
-    assert out[1].new_text == "Worked alongside the team on backend tasks"
-    assert out[1].sources == ["b5"]
+def ask(text):
+    user = f"<current_source>\n{SOURCE}\n</current_source>\n\nThe person says:\n{text}"
+    return DemoProvider().complete(req("chat", ChatReply, user)).data
 
 
-def test_demo_rewrite_line():
-    assert rewrite_line("Helped patrons fix printers") == "Supported patrons fix printers"
-    assert rewrite_line("Assisted the lead") == "Handled the lead"
-    assert rewrite_line("Built a thing") == "Built a thing"
+def test_demo_follows_simple_requests():
+    [edit] = ask("change Python to Go").edits
+    assert (edit.find, edit.replace) == ("Python", "Go")
+    [edit] = ask("remove the team on backend").edits
+    assert (edit.find, edit.replace) == ("\\resumeItem{Worked with the team on backend tasks}", "")
+    [edit] = ask("Tailor my resume to this job").edits
+    assert edit.replace == "\\resumeItem{Worked alongside the team on backend tasks}"
 
 
-def test_demo_rescore_counts_both_resumes():
-    user = (
-        "<resume_a>\n- Built a thing\n- Worked with the team\n</resume_a>\n"
-        "<resume_b>\n- Built a thing for 40 users\n- Worked alongside the team\n</resume_b>\n"
-    )
-    out = DemoProvider().complete(req("rescore", RescoreReply, user)).data
-    assert out.base_ats_score == 52 - 6
-    assert out.tailored_ats_score == 52 + 3
+def test_demo_says_when_it_cannot_help():
+    for text in ("change Rust to Go", "remove the moon", "what do you think?"):
+        reply = ask(text)
+        assert reply.edits == [] and reply.reply
 
 
 def test_demo_streams_in_chunks():
     chunks = []
-    DemoProvider().complete(req("score", ScoreReply, user="<job_posting>\nX\n</job_posting>"), chunks.append)
+    DemoProvider().complete(req("chat", ChatReply), chunks.append)
     assert len(chunks) > 1
     assert all(len(c) <= 64 for c in chunks)

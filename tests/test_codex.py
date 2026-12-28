@@ -167,8 +167,20 @@ def test_child_env_drops_api_keys(monkeypatch):
     assert "OPENAI_API_KEY" not in env and "CODEX_API_KEY" not in env and "PATH" in env
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="the fake command is a shell script")
+def test_a_picture_is_written_next_to_the_prompt(fake):
+    from app.providers.base import Image
+
+    ask = request()
+    ask.images = [Image(media_type="image/png", data="aGk=")]
+    CodexProvider(command=fake.command).complete(ask)
+    argv = fake.recorded()["argv"]
+    assert argv[argv.index("-i") + 1].endswith(".png")
+
+
 def test_the_bridge_builds_codex_and_reports_its_status(tmp_path, monkeypatch):
-    from app.bridge import Backend, Bridge
+    from app.backend import Backend
+    from app.bridge import Bridge
     from app.core.db import Db
     from app.core.secrets import MemoryStore
 
@@ -176,9 +188,11 @@ def test_the_bridge_builds_codex_and_reports_its_status(tmp_path, monkeypatch):
     db = Db(":memory:")
     backend = Backend(tmp_path, db, MemoryStore())
     assert Bridge(backend).call("codex_status", {})["ok"]["installed"] is False
-    provider = backend._provider("codex", "default")
+    backend.set_setting("provider", "codex")
+    provider = backend._provider()
     assert isinstance(provider, CodexProvider) and provider.chosen_model == ""
-    assert backend._provider("codex", "gpt-5.5").chosen_model == "gpt-5.5"
+    backend.set_setting("model.codex", "gpt-5.5")
+    assert backend._provider().chosen_model == "gpt-5.5"
     db.close()
 
 
