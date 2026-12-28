@@ -1,10 +1,11 @@
 """Tests for SQLite storage."""
 
+import sqlite3
 import threading
 
 import pytest
 
-from app.core.db import SCHEMA_VERSION, Db, DbError, RunRecord, StepLog
+from app.core.db import MIGRATIONS, SCHEMA_VERSION, Db, DbError, Posting, StepLog
 
 
 @pytest.fixture
@@ -14,81 +15,116 @@ def db():
     d.close()
 
 
-def run(rid="r1"):
-    return RunRecord(id=rid, company="Acme", role="SWE Intern", provider="fake", model="fake-1", pasted_at_ms=1000)
-
-
-def test_migrates_once(tmp_path):
-    path = tmp_path / "t.db"
-    Db(path).close()
-    d = Db(path)
-    assert d.schema_version() == SCHEMA_VERSION
-    d.close()
-
-
-def test_reopening_a_file_keeps_data(tmp_path):
+def test_migrates_once_and_keeps_data(tmp_path):
     path = tmp_path / "private" / "t.db"
     d = Db(path)
-    d.insert_run(run(), "posting", "h")
+    assert d.schema_version() == SCHEMA_VERSION
+    d.add_posting(Posting(id="r1", company="Acme", text="posting"), "\\documentclass{x}")
     d.close()
     d = Db(path)
-    assert d.get_run("r1") is not None
+    assert d.schema_version() == SCHEMA_VERSION
+    assert d.posting("r1").text == "posting" and d.earlier_run("r1")[0] == "\\documentclass{x}"
     d.close()
 
 
-def test_run_round_trip_and_update(db):
-    db.insert_run(run(), "posting text", "hash")
-    r = db.get_run("r1")
-    assert r.status == "running" and r.source == "app" and r.created_at
-    r.status = "exported"
-    r.exported_at_ms = 61_000
-    r.cost_usd = 0.0123
-    r.score_after = 82
-    db.update_run(r)
-    back = db.get_run("r1")
-    assert (back.status, back.exported_at_ms, back.score_after) == ("exported", 61_000, 82)
-    db.save_run_state("r1", '{"step":2}', "\\documentclass")
-    assert db.run_state("r1") == ("posting text", '{"step":2}', "\\documentclass")
-    db.save_run_state("r1", '{"step":3}')
-    assert db.run_state("r1")[2] == "\\documentclass", "the tailored source is kept"
-    assert len(db.list_runs("app")) == 1
-    assert db.list_runs("batch") == []
-    db.delete_run("r1")
-    assert db.get_run("r1") is None
+def test_a_database_from_the_last_release_is_upgraded(tmp_path):
+    """Version 1.0.0 wrote schema 3. Its runs, applications and links all have to be there afterwards."""
+    path = tmp_path / "tailor.db"
+    conn = sqlite3.connect(path)
+    for sql in MIGRATIONS[:3]:
+        conn.executescript(sql)
+    conn.execute("PRAGMA user_version = 3")
+    for run_id, company in (("tracked", "Acme"), ("untracked", "Beta")):
+        conn.execute(
+            "INSERT INTO runs (id, created_at, company, role, provider, model, posting_text, base_tex) "
+            "VALUES (?, '2026-11-02T10:00:00', ?, 'Intern', 'demo', 'demo', 'the posting', 'base')", (run_id, company))
+    conn.execute(
+        "INSERT INTO applications (run_id, company, role, date, status, notes, url, updated_at) "
+        "VALUES ('tracked', 'Acme', 'Intern', '2026-11-03', 'interview', 'call Sam', 'https://acme.example/1', '2026-11-03')")
+    conn.commit()
+    conn.close()
+
+    db = Db(path)
+    apps = {a.company: a for a in db.list_applications()}
+    assert (apps["Acme"].status, apps["Acme"].notes, apps["Acme"].url) == ("interview", "call Sam", "https://acme.example/1")
+    assert (apps["Beta"].run_id, apps["Beta"].status, apps["Beta"].date) == ("untracked", "tailored", "2026-11-02")
+    assert db.posting("untracked").text == "the posting"
+    db.add_application(None, "Gamma", "", "2026-12-01", "saved")
+    db.close()
 
 
-def test_applications_enforce_status(db):
-    db.insert_run(run(), "p", "h")
-    app_id = db.add_application("r1", "Acme", "SWE", "2026-11-13", "tailored")
+def test_versions_form_a_chain_with_a_current_one(db):
+    first = db.add_version("d", "one", "start", "First")
+    second = db.add_version("d", "two", "chat", "Second", pages=1)
+    assert db.head("d") == second
+    assert db.version(second)[0].parent == first and db.version(second)[1] == "two"
+    db.set_head("d", first)
+    third = db.add_version("d", "three", "edit", "Third")
+    assert db.version(third)[0].parent == first, "a new version follows the current one, not the newest"
+    assert [v.label for v in db.list_versions("d")] == ["Third", "Second", "First"]
+    assert db.head("other") is None and db.version(999) is None
+
+
+def test_messages_keep_their_details(db):
+    db.add_message("d", "user", "hi")
+    db.add_message("d", "assistant", "hello", 4, '{"flags": ["x"]}')
+    user, reply = db.list_messages("d")
+    assert (user.role, user.text, user.version_id) == ("user", "hi", None)
+    assert reply.version_id == 4 and reply.detail == {"flags": ["x"]}
+    db.delete_message(user.id)
+    assert len(db.list_messages("d")) == 1
+    db.clear_messages("d")
+    assert db.list_messages("d") == []
+
+
+def test_applications_check_their_status(db):
+    app_id = db.add_application(None, "Acme", "SWE", "2026-11-13", "tailored")
     with pytest.raises(DbError):
         db.add_application(None, "Acme", "SWE", "2026-11-13", "ghosted")
-    a = db.list_applications()[0]
-    assert a.id == app_id
-    db.update_application(a.model_copy(update={"status": "interview"}))
-    assert db.application_for_run("r1").status == "interview"
+    a = db.application(app_id)
+    db.update_application(a.model_copy(update={"status": "interview", "follow_up": "2026-12-01"}))
+    assert (db.application(app_id).status, db.application(app_id).follow_up) == ("interview", "2026-12-01")
     with pytest.raises(DbError):
         db.update_application(a.model_copy(update={"status": "bogus"}))
     db.delete_application(app_id)
     assert db.list_applications() == []
 
 
-def test_step_logs_and_blocks(db):
-    db.log_step(StepLog(run_id="r1", step="diagnose", provider="fake", model="fake-1", duration_ms=1200,
-                        input_tokens=10, output_tokens=5, cost_usd=0.001, ok=True))
-    assert len(db.step_logs("r1")) == 1 and db.step_logs("r1")[0].ok is True
-    db.log_grounding_block("r1", "fake", "fake-1", "b1", "40%", "number")
-    assert db.grounding_block_count("r1") == 1
+def test_deleting_a_posting_deletes_everything_about_it(db):
+    db.add_posting(Posting(id="r1", company="Acme"), "base")
+    app_id = db.add_application("r1", "Acme", "", "2026-11-13", "tailored")
+    db.add_version("r1", "text", "start", "")
+    db.add_message("r1", "user", "hi")
+    db.delete_posting("r1")
+    assert db.posting("r1") is None and db.list_versions("r1") == [] and db.list_messages("r1") == []
+    assert db.head("r1") is None
+    assert db.application(app_id).run_id is None, "the application itself is deleted separately"
 
 
-def test_baseline_and_settings(db):
-    with pytest.raises(DbError):
-        db.add_baseline(0, "")
-    db.add_baseline(25 * 60_000, "first try")
-    assert db.list_baseline()[0].duration_ms == 1_500_000
+def test_spending_is_summed_from_a_day(db):
+    db.log_step(StepLog(run_id="r1", step="chat", provider="claude_api", model="m", duration_ms=1, cost_usd=0.02, ok=True))
+    db.log_step(StepLog(run_id="r1", step="chat", provider="claude_api", model="m", duration_ms=1, cost_usd=0.03, ok=True))
+    assert db.spent_since("2000-01-01") == pytest.approx(0.05)
+    assert db.spent_since("2999-01-01") == 0
+
+
+def test_settings_are_replaced(db):
     assert db.get_setting("provider") is None
     db.set_setting("provider", "claude_api")
     db.set_setting("provider", "gemini")
     assert db.get_setting("provider") == "gemini"
+
+
+def test_another_process_changes_the_stamp(tmp_path):
+    mine, theirs = Db(tmp_path / "t.db"), Db(tmp_path / "t.db")
+    before = mine.stamp()
+    mine.set_setting("theme", "light")
+    assert mine.stamp() == before, "the window's own writes don't count"
+    theirs.add_version("d", "x", "claude", "From a chat")
+    assert mine.stamp() != before
+    assert mine.head("d") is not None
+    mine.close()
+    theirs.close()
 
 
 def test_many_threads_can_write(db):

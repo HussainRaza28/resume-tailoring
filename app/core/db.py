@@ -1,15 +1,18 @@
 """SQLite storage, with plain SQL through the standard ``sqlite3`` module.
 
-Tables: run history, the application tracker, per-step logs, grounding blocks,
-the manual-baseline stopwatch and non-secret settings. The database file lives
-in the private data folder and is never committed.
+Tables: applications, the posting behind each one, every saved version of every
+document, the chat messages, a log of model calls and non-secret settings. The
+database file lives in the private data folder and is never committed.
 
 The interface calls the backend from several threads at once, so one
-connection is shared and every statement runs under a lock.
+connection is shared and every statement runs under a lock. A chat connected
+through ``app/mcp_server.py`` is a second process on the same file, so nothing
+is cached between calls.
 """
 
 from __future__ import annotations
 
+import json
 import sqlite3
 import threading
 from datetime import datetime, timezone
@@ -17,7 +20,7 @@ from pathlib import Path
 
 from pydantic import BaseModel
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 # Each migration runs once, in order; PRAGMA user_version records how far a file has got.
 MIGRATIONS = [
@@ -117,42 +120,99 @@ MIGRATIONS = [
     """
     ALTER TABLE applications ADD COLUMN url TEXT NOT NULL DEFAULT '';
     """,
+    # 4: every version of every document, the chat, and saved links. An
+    # application can now start as "saved", before there's a resume for it, so
+    # the status check is rebuilt. Each earlier run gets an application.
+    """
+    CREATE TABLE versions (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        doc TEXT NOT NULL,
+        parent INTEGER,
+        created_at TEXT NOT NULL,
+        source TEXT NOT NULL,
+        label TEXT NOT NULL DEFAULT '',
+        text TEXT NOT NULL,
+        pages INTEGER
+    );
+    CREATE INDEX versions_doc ON versions(doc, id);
+    CREATE TABLE heads (
+        doc TEXT PRIMARY KEY,
+        version_id INTEGER NOT NULL
+    );
+    CREATE TABLE messages (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        doc TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        role TEXT NOT NULL,
+        text TEXT NOT NULL,
+        version_id INTEGER,
+        detail TEXT NOT NULL DEFAULT '{}'
+    );
+    CREATE INDEX messages_doc ON messages(doc, id);
+
+    CREATE TABLE applications_new (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        run_id TEXT REFERENCES runs(id) ON DELETE SET NULL,
+        company TEXT NOT NULL,
+        role TEXT NOT NULL DEFAULT '',
+        date TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'tailored'
+            CHECK (status IN ('saved','tailored','applied','interview','offer','rejected')),
+        notes TEXT NOT NULL DEFAULT '',
+        updated_at TEXT NOT NULL,
+        url TEXT NOT NULL DEFAULT '',
+        follow_up TEXT NOT NULL DEFAULT '',
+        -- The posting's text, for a saved job that has no resume yet.
+        posting TEXT NOT NULL DEFAULT ''
+    );
+    INSERT INTO applications_new (id, run_id, company, role, date, status, notes, updated_at, url)
+        SELECT id, run_id, company, role, date, status, notes, updated_at, url FROM applications;
+    DROP TABLE applications;
+    ALTER TABLE applications_new RENAME TO applications;
+    INSERT INTO applications (run_id, company, role, date, status, updated_at)
+        SELECT id, company, role, substr(created_at, 1, 10), 'tailored', created_at FROM runs
+        WHERE id NOT IN (SELECT run_id FROM applications WHERE run_id IS NOT NULL);
+    """,
 ]
 
-APP_STATUSES = ("tailored", "applied", "interview", "offer", "rejected")
+# Kept as "tailored" in the file since the first version; the interface calls it "Drafting".
+APP_STATUSES = ("saved", "tailored", "applied", "interview", "offer", "rejected")
 
 
 class DbError(Exception):
     pass
 
 
-class RunRecord(BaseModel):
-    """The summary columns of a run, for the history list and the numbers."""
+class Posting(BaseModel):
+    """The posting behind an application, and the resume it started from."""
 
     id: str
     created_at: str = ""
-    source: str = "app"
     company: str = ""
     role: str = ""
-    provider: str = ""
-    model: str = ""
-    status: str = "running"
-    pasted_at_ms: int | None = None
-    finished_at_ms: int | None = None
-    exported_at_ms: int | None = None
-    input_tokens: int = 0
-    output_tokens: int = 0
-    cache_read_tokens: int = 0
-    cache_write_tokens: int = 0
-    cost_usd: float = 0.0
-    score_before: int | None = None
-    score_after: int | None = None
-    coverage_before: float | None = None
-    coverage_after: float | None = None
-    blocked_claims: int = 0
-    style_violations: int = 0
+    text: str = ""
+
+
+class VersionInfo(BaseModel):
+    id: int
+    doc: str
+    parent: int | None = None
+    created_at: str
+    # Who made it: start, chat, edit, source, restore, claude (a connected chat) or file.
+    source: str
+    label: str = ""
     pages: int | None = None
-    error_kind: str | None = None
+
+
+class Message(BaseModel):
+    id: int
+    created_at: str
+    role: str  # "user" or "assistant"
+    text: str
+    # The version this reply made, when it changed the document.
+    version_id: int | None = None
+    # What happened: changes, flags, notes kept, a problem. See chat.py.
+    detail: dict = {}
 
 
 class Application(BaseModel):
@@ -164,6 +224,9 @@ class Application(BaseModel):
     status: str
     notes: str
     url: str = ""
+    # When to follow up, YYYY-MM-DD, or empty.
+    follow_up: str = ""
+    updated_at: str = ""
 
 
 class StepLog(BaseModel):
@@ -181,13 +244,6 @@ class StepLog(BaseModel):
     error_kind: str | None = None
 
 
-class BaselineEntry(BaseModel):
-    id: int
-    started_at: str
-    duration_ms: int
-    note: str
-
-
 def now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
@@ -203,6 +259,8 @@ class Db:
         self.lock = threading.RLock()
         with self.lock:
             self.conn.execute("PRAGMA journal_mode=WAL")
+            # Wait for the other process (a connected chat) instead of failing.
+            self.conn.execute("PRAGMA busy_timeout=10000")
             self.conn.execute("PRAGMA foreign_keys=ON")
             self._migrate()
 
@@ -233,73 +291,111 @@ class Db:
         with self.lock:
             self.conn.close()
 
-    # -- runs ----------------------------------------------------------------
-
-    def insert_run(self, run: RunRecord, posting_text: str, posting_hash: str, base_tex: str | None = None) -> None:
-        self._write(
-            """INSERT INTO runs (id, created_at, source, company, role, posting_hash, posting_text,
-                   provider, model, status, pasted_at_ms, base_tex)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-            (
-                run.id, run.created_at or now(), run.source, run.company, run.role, posting_hash,
-                posting_text, run.provider, run.model, run.status, run.pasted_at_ms, base_tex,
-            ),
-        )
-
-    def run_base_tex(self, run_id: str) -> str | None:
-        """The base resume a run started from, or None for a run saved before it was kept."""
-        rows = self._rows("SELECT base_tex FROM runs WHERE id=?", (run_id,))
-        return rows[0][0] if rows else None
-
-    def update_run(self, run: RunRecord) -> None:
-        """Update a run's summary columns."""
-        self._write(
-            """UPDATE runs SET company=:company, role=:role, status=:status, finished_at_ms=:finished_at_ms,
-                   exported_at_ms=:exported_at_ms, input_tokens=:input_tokens, output_tokens=:output_tokens,
-                   cache_read_tokens=:cache_read_tokens, cache_write_tokens=:cache_write_tokens,
-                   cost_usd=:cost_usd, score_before=:score_before, score_after=:score_after,
-                   coverage_before=:coverage_before, coverage_after=:coverage_after,
-                   blocked_claims=:blocked_claims, style_violations=:style_violations, pages=:pages,
-                   error_kind=:error_kind, provider=:provider, model=:model
-               WHERE id=:id""",
-            run.model_dump(),
-        )
-
-    def save_run_state(self, run_id: str, state_json: str, tailored_tex: str | None = None) -> None:
-        """Save a run's full state. The tailored source is kept unless a new one is given."""
-        self._write(
-            "UPDATE runs SET state_json=?, tailored_tex=COALESCE(?, tailored_tex) WHERE id=?",
-            (state_json, tailored_tex, run_id),
-        )
-
-    def run_state(self, run_id: str) -> tuple[str, str, str | None] | None:
-        """(posting text, state JSON, tailored source) for a run, or None."""
-        rows = self._rows("SELECT posting_text, state_json, tailored_tex FROM runs WHERE id=?", (run_id,))
-        return (rows[0][0], rows[0][1], rows[0][2]) if rows else None
-
-    @staticmethod
-    def _run_record(row: sqlite3.Row) -> RunRecord:
-        return RunRecord(**{k: row[k] for k in RunRecord.model_fields})
-
-    def get_run(self, run_id: str) -> RunRecord | None:
-        rows = self._rows("SELECT * FROM runs WHERE id=?", (run_id,))
-        return self._run_record(rows[0]) if rows else None
-
-    def list_runs(self, source: str | None = "app", limit: int = 500) -> list[RunRecord]:
-        rows = self._rows(
-            "SELECT * FROM runs WHERE (? IS NULL OR source = ?) ORDER BY created_at DESC LIMIT ?",
-            (source, source, limit),
-        )
-        return [self._run_record(r) for r in rows]
-
-    def delete_run(self, run_id: str) -> None:
+    def stamp(self) -> int:
+        """Changes whenever another process writes to this file, so the window knows to refresh."""
         with self.lock:
-            self.conn.execute("DELETE FROM step_logs WHERE run_id=?", (run_id,))
-            self.conn.execute("DELETE FROM grounding_blocks WHERE run_id=?", (run_id,))
+            return self.conn.execute("PRAGMA data_version").fetchone()[0]
+
+    # -- postings ------------------------------------------------------------
+
+    def add_posting(self, posting: Posting, base_tex: str) -> None:
+        self._write(
+            """INSERT INTO runs (id, created_at, company, role, posting_text, provider, model, base_tex)
+               VALUES (?, ?, ?, ?, ?, '', '', ?)""",
+            (posting.id, posting.created_at or now(), posting.company, posting.role, posting.text, base_tex),
+        )
+
+    def posting(self, run_id: str) -> Posting | None:
+        rows = self._rows("SELECT id, created_at, company, role, posting_text FROM runs WHERE id=?", (run_id,))
+        if not rows:
+            return None
+        r = rows[0]
+        return Posting(id=r[0], created_at=r[1], company=r[2], role=r[3], text=r[4])
+
+    def update_posting(self, posting: Posting) -> None:
+        self._write(
+            "UPDATE runs SET company=?, role=?, posting_text=? WHERE id=?",
+            (posting.company, posting.role, posting.text, posting.id),
+        )
+
+    def earlier_run(self, run_id: str) -> tuple[str | None, str | None, str]:
+        """(the resume it started from, its tailored source, its state as JSON), for a run made before versions."""
+        rows = self._rows("SELECT base_tex, tailored_tex, state_json FROM runs WHERE id=?", (run_id,))
+        return (rows[0][0], rows[0][1], rows[0][2]) if rows else (None, None, "{}")
+
+    def delete_posting(self, run_id: str) -> None:
+        with self.lock:
+            for table in ("step_logs", "grounding_blocks"):
+                self.conn.execute(f"DELETE FROM {table} WHERE run_id=?", (run_id,))
+            for table in ("versions", "heads", "messages"):
+                self.conn.execute(f"DELETE FROM {table} WHERE doc=?", (run_id,))
             self.conn.execute("DELETE FROM runs WHERE id=?", (run_id,))
             self.conn.commit()
 
-    # -- step logs and grounding blocks --------------------------------------
+    # -- versions ------------------------------------------------------------
+
+    _VERSION = "id, doc, parent, created_at, source, label, pages"
+
+    def add_version(self, doc: str, text: str, source: str, label: str, pages: int | None = None) -> int:
+        """Save a new version after the current one and make it current."""
+        with self.lock:
+            head = self.head(doc)
+            cur = self.conn.execute(
+                "INSERT INTO versions (doc, parent, created_at, source, label, text, pages) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (doc, head, now(), source, label, text, pages),
+            )
+            self.conn.execute(
+                "INSERT INTO heads (doc, version_id) VALUES (?, ?) "
+                "ON CONFLICT(doc) DO UPDATE SET version_id=excluded.version_id",
+                (doc, cur.lastrowid),
+            )
+            self.conn.commit()
+            return cur.lastrowid
+
+    def head(self, doc: str) -> int | None:
+        rows = self._rows("SELECT version_id FROM heads WHERE doc=?", (doc,))
+        return rows[0][0] if rows else None
+
+    def set_head(self, doc: str, version_id: int) -> None:
+        self._write("UPDATE heads SET version_id=? WHERE doc=?", (version_id, doc))
+
+    def set_pages(self, version_id: int, pages: int) -> None:
+        self._write("UPDATE versions SET pages=? WHERE id=?", (pages, version_id))
+
+    def version(self, version_id: int) -> tuple[VersionInfo, str] | None:
+        rows = self._rows(f"SELECT {self._VERSION}, text FROM versions WHERE id=?", (version_id,))
+        if not rows:
+            return None
+        row = dict(rows[0])
+        text = row.pop("text")
+        return VersionInfo(**row), text
+
+    def list_versions(self, doc: str) -> list[VersionInfo]:
+        """Newest first."""
+        rows = self._rows(f"SELECT {self._VERSION} FROM versions WHERE doc=? ORDER BY id DESC", (doc,))
+        return [VersionInfo(**dict(r)) for r in rows]
+
+    # -- messages ------------------------------------------------------------
+
+    def add_message(self, doc: str, role: str, text: str, version_id: int | None = None, detail: str = "{}") -> int:
+        return self._write(
+            "INSERT INTO messages (doc, created_at, role, text, version_id, detail) VALUES (?, ?, ?, ?, ?, ?)",
+            (doc, now(), role, text, version_id, detail),
+        )
+
+    def list_messages(self, doc: str) -> list[Message]:
+        rows = self._rows(
+            "SELECT id, created_at, role, text, version_id, detail FROM messages WHERE doc=? ORDER BY id", (doc,)
+        )
+        return [Message(**{**dict(r), "detail": json.loads(r["detail"])}) for r in rows]
+
+    def delete_message(self, message_id: int) -> None:
+        self._write("DELETE FROM messages WHERE id=?", (message_id,))
+
+    def clear_messages(self, doc: str) -> None:
+        self._write("DELETE FROM messages WHERE doc=?", (doc,))
+
+    # -- model calls ---------------------------------------------------------
 
     def log_step(self, log: StepLog) -> None:
         self._write(
@@ -313,29 +409,14 @@ class Db:
             ),
         )
 
-    def step_logs(self, run_id: str) -> list[StepLog]:
-        rows = self._rows(
-            """SELECT run_id, step, provider, model, duration_ms, input_tokens, output_tokens,
-                   cache_read_tokens, cache_write_tokens, cost_usd, ok, error_kind
-               FROM step_logs WHERE run_id=? ORDER BY id""",
-            (run_id,),
-        )
-        return [StepLog(**dict(r)) for r in rows]
-
-    def log_grounding_block(
-        self, run_id: str, provider: str, model: str, bullet_id: str, claim: str, claim_kind: str
-    ) -> None:
-        self._write(
-            """INSERT INTO grounding_blocks (run_id, provider, model, bullet_id, claim, claim_kind, created_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?)""",
-            (run_id, provider, model, bullet_id, claim, claim_kind, now()),
-        )
-
-    def grounding_block_count(self, run_id: str | None = None) -> int:
-        rows = self._rows("SELECT COUNT(*) FROM grounding_blocks WHERE (? IS NULL OR run_id = ?)", (run_id, run_id))
+    def spent_since(self, day: str) -> float:
+        """Dollars billed for model calls since a day (YYYY-MM-DD). Plans and local models cost nothing here."""
+        rows = self._rows("SELECT COALESCE(SUM(cost_usd), 0) FROM step_logs WHERE started_at >= ?", (day,))
         return rows[0][0]
 
     # -- applications --------------------------------------------------------
+
+    _APPLICATION = "id, run_id, company, role, date, status, notes, url, follow_up, updated_at"
 
     @staticmethod
     def _check_status(status: str) -> None:
@@ -343,19 +424,21 @@ class Db:
             raise DbError(f"status must be one of {', '.join(APP_STATUSES)}")
 
     def add_application(
-        self, run_id: str | None, company: str, role: str, date: str, status: str, url: str = ""
+        self, run_id: str | None, company: str, role: str, date: str, status: str, url: str = "", notes: str = ""
     ) -> int:
         self._check_status(status)
         return self._write(
-            "INSERT INTO applications (run_id, company, role, date, status, url, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-            (run_id, company, role, date, status, url, now()),
+            """INSERT INTO applications (run_id, company, role, date, status, url, notes, updated_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+            (run_id, company, role, date, status, url, notes, now()),
         )
 
     def update_application(self, app: Application) -> None:
         self._check_status(app.status)
         self._write(
-            "UPDATE applications SET company=?, role=?, date=?, status=?, notes=?, url=?, updated_at=? WHERE id=?",
-            (app.company, app.role, app.date, app.status, app.notes, app.url, now(), app.id),
+            """UPDATE applications SET run_id=?, company=?, role=?, date=?, status=?, notes=?, url=?, follow_up=?,
+                   updated_at=? WHERE id=?""",
+            (app.run_id, app.company, app.role, app.date, app.status, app.notes, app.url, app.follow_up, now(), app.id),
         )
 
     def delete_application(self, app_id: int) -> None:
@@ -363,31 +446,30 @@ class Db:
 
     def list_applications(self) -> list[Application]:
         rows = self._rows(
-            "SELECT id, run_id, company, role, date, status, notes, url FROM applications ORDER BY date DESC, id DESC"
+            f"SELECT {self._APPLICATION} FROM applications ORDER BY updated_at DESC, id DESC"
         )
         return [Application(**dict(r)) for r in rows]
 
-    def application_for_run(self, run_id: str) -> Application | None:
-        rows = self._rows(
-            "SELECT id, run_id, company, role, date, status, notes, url FROM applications WHERE run_id=?", (run_id,)
-        )
+    def saved_posting(self, app_id: int) -> str:
+        rows = self._rows("SELECT posting FROM applications WHERE id=?", (app_id,))
+        return rows[0][0] if rows else ""
+
+    def save_posting(self, app_id: int, text: str) -> None:
+        self._write("UPDATE applications SET posting=? WHERE id=?", (text, app_id))
+
+    def touch_application(self, run_id: str) -> None:
+        """Working on an application moves it to the top of the list."""
+        self._write("UPDATE applications SET updated_at=? WHERE run_id=?", (now(), run_id))
+
+    def application(self, app_id: int) -> Application | None:
+        rows = self._rows(f"SELECT {self._APPLICATION} FROM applications WHERE id=?", (app_id,))
         return Application(**dict(rows[0])) if rows else None
 
-    # -- manual baseline -----------------------------------------------------
-
-    def add_baseline(self, duration_ms: int, note: str) -> int:
-        if duration_ms <= 0:
-            raise DbError("duration must be positive")
-        return self._write(
-            "INSERT INTO manual_baseline (started_at, duration_ms, note) VALUES (?, ?, ?)", (now(), duration_ms, note)
+    def application_for_run(self, run_id: str) -> Application | None:
+        rows = self._rows(
+            f"SELECT {self._APPLICATION} FROM applications WHERE run_id=?", (run_id,)
         )
-
-    def list_baseline(self) -> list[BaselineEntry]:
-        rows = self._rows("SELECT id, started_at, duration_ms, note FROM manual_baseline ORDER BY id")
-        return [BaselineEntry(**dict(r)) for r in rows]
-
-    def delete_baseline(self, entry_id: int) -> None:
-        self._write("DELETE FROM manual_baseline WHERE id=?", (entry_id,))
+        return Application(**dict(rows[0])) if rows else None
 
     # -- settings ------------------------------------------------------------
 
