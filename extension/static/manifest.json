@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Tailor Autofill",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAqtH1H0TOb5p3+vvmMk76HCOkmkQDM+Ylmxu3eC/ej37SjwUnvoqhYmuT40nvRxykxzkeg8Dy+k3yBFMkdshMlcs/DalabV1GxgAVHahKGm1CIXnulPOaA2A1Mr6+OjUXEGYXPVASEsqD2mbTUUqX0hqKTq7a43SmXus25XNAO6RybpfCyD09ieTUYdIbg6qj7P2Kc07n0fRLEunF09bY7oSKpHjA8fFduzpAXMaYmWml8QdeJQwtzD1zz2MEdLq0GeObScYfv1RP+evPlJ1IJZz/6HWbBqM2wh/ncDQEosEYUT+FUMO6dMhj8z1SVKl22Fg9CIYaYr3J9ousV3rE+QIDAQAB",
   "description": "Fills job applications from a profile kept in this browser. It never submits and never sends anything anywhere.",
   "permissions": [

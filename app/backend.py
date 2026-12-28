@@ -50,7 +50,7 @@ from app.providers.demo import DemoProvider
 from app.providers.gemini import GeminiProvider
 from app.providers.ollama import DEFAULT_HOST, OllamaProvider
 
-APP_VERSION = "1.0.0"
+APP_VERSION = "2.0.0"
 
 DEFAULT_PROVIDER = "claude_code"
 DEFAULT_MODELS = {
