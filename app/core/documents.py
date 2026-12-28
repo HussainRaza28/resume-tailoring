@@ -98,9 +98,16 @@ class Documents:
         return text
 
     def save(self, doc: str, text: str, source: str, label: str, pages: int | None = None) -> int | None:
-        """Save a new version. None when nothing changed."""
+        """Save a new version. None when nothing changed.
+
+        A file with Windows line endings keeps them, whatever the edit came from:
+        an editor or a model answers with plain ones.
+        """
         try:
-            if self.text(doc) == text:
+            current = self.text(doc)
+            if "\r\n" in current and source != "file":
+                text = text.replace("\r\n", "\n").replace("\n", "\r\n")
+            if current == text:
                 return None
         except NoDocument:
             if doc not in _FILES:

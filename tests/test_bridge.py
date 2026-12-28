@@ -106,7 +106,16 @@ def test_the_main_resume_is_kept_byte_for_byte(h, tmp_path):
     h.ok("import_base_resume", path=str(crlf))
     info = h.ok("app_info")
     assert info["has_resume"] is True
-    assert (Path(info["data_dir"]) / "base_resume.tex").read_bytes() == crlf.read_bytes()
+    kept = Path(info["data_dir"]) / "base_resume.tex"
+    assert kept.read_bytes() == crlf.read_bytes()
+
+    # The editor works in plain line endings, and the file keeps its own.
+    text = h.ok("source", doc="base")
+    assert "\r" not in text
+    h.ok("save_source", doc="base", text=text)
+    assert len(h.ok("workspace", doc="base")["versions"]) == 1, "opening the source changed nothing"
+    h.ok("save_source", doc="base", text=text.replace("Jordan", "Jo", 1))
+    assert kept.read_bytes() == crlf.read_bytes().replace(b"Jordan", b"Jo", 1)
 
 
 def test_a_new_file_keeps_the_old_one_in_history(h, tmp_path):

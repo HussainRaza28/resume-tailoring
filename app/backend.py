@@ -551,7 +551,8 @@ class Backend:
         return out
 
     def source(self, doc: str) -> str:
-        return self.docs.text(doc)
+        """The document's text, with plain line endings. Saving puts a Windows file's own back (documents.py)."""
+        return self.docs.text(doc).replace("\r\n", "\n")
 
     def page_pdf(self, doc: str) -> dict:
         """The document's PDF, base64-encoded. When LaTeX refuses the source, ``error`` says why and on which line."""
