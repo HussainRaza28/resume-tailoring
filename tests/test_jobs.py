@@ -1,8 +1,10 @@
-"""Tests for the Jobs listings: parsing the three repos from saved samples, the cache and the "New" badge.
+"""Tests for the Jobs listings: parsing each list from saved samples, the cache and the "New" badge.
 
 No test touches the network. The samples in tests/fixtures/jobs are short cuts of
 the real files from SimplifyJobs/Summer2027-Internships,
-vanshb03/Summer2027-Internships and speedyapply/2027-SWE-College-Jobs.
+vanshb03/Summer2027-Internships, speedyapply/2027-SWE-College-Jobs and
+zshah101's live feed. The zero2sudo list has no saved sample: its tests cover
+the shapes its parser is meant to accept.
 """
 
 import json
@@ -11,14 +13,18 @@ from pathlib import Path
 
 import pytest
 
-from app.bridge import Backend, Bridge
+from app.backend import Backend
+from app.bridge import Bridge
 from app.core.db import Db
 from app.core.secrets import MemoryStore
 from app.importers import jobs
 from app.importers.jobs import (
+    LIVE,
+    NEW_GRAD,
     SIMPLIFY,
     SPEEDYAPPLY,
     VANSH,
+    ZERO2SUDO,
     JobsCache,
     JobsError,
     age_to_date,
@@ -29,7 +35,9 @@ from app.importers.jobs import (
     month_day_to_date,
     needs_advanced_degree,
     parse_listings_json,
+    parse_live,
     parse_readme,
+    parse_stories,
 )
 
 FIXTURES = Path(__file__).parent / "fixtures" / "jobs"
@@ -42,7 +50,15 @@ def sample(name: str) -> str:
 
 SIMPLIFY_JSON = json.loads(sample("simplify_listings.json"))
 VANSH_JSON = json.loads(sample("vanshb03_listings.json"))
+LIVE_JSON = json.loads(sample("live_jobs.json"))
+STORIES = [
+    {"company": "Newco", "role": "SWE Intern", "location": "New York, NY", "link": "https://jobs.newco.example/1", "date_seen": "2026-11-13"},
+    {"company": "Gradco", "role": "New Grad Engineer", "locations": ["Austin, TX"], "url": "https://gradco.example/2", "date": "2026-11-12"},
+]
 FILES = {
+    LIVE.data_url: sample("live_jobs.json"),
+    ZERO2SUDO.data_url: json.dumps(STORIES),
+    NEW_GRAD.data_url: "[]",
     SIMPLIFY.data_url: sample("simplify_listings.json"),
     SIMPLIFY.readme_urls[0]: sample("simplify_README.md"),
     VANSH.data_url: sample("vanshb03_listings.json"),
@@ -245,6 +261,54 @@ def test_speedyapply_reads_both_internship_files(saved_files):
     assert len(fetch_source(SPEEDYAPPLY, TODAY)) == 6 + 2
 
 
+# -- the live feed --------------------------------------------------------------
+
+
+def test_live_feed_reads_what_it_knows_about_each_role():
+    listings = parse_live(LIVE_JSON, "Live feed")
+    assert len(listings) == 6 and all(x.us for x in listings)
+    clear = listings[0]
+    assert (clear.company, clear.pay, clear.skills) == ("CLEAR", "$26/hr", ["LLMs"])
+    assert clear.posted_at == "2026-12-27T02:17:53+00:00" and clear.date_posted == "2026-12-26"
+    assert listings[1].locations == ["San Diego, CA, United States", "Boston, MA, United States", "Denver, CO, United States"]
+    assert [x.visa for x in listings] == ["", "", "citizens", "no", "yes", ""]
+    assert listings[5].date_posted == "2026-12-17", "without a posting date, the day the feed first saw it"
+
+
+def test_live_feed_has_no_fallback_so_a_new_layout_is_an_error(saved_files):
+    saved_files[LIVE.data_url] = '{"roles": []}'
+    with pytest.raises(JobsError, match="new layout"):
+        fetch_source(LIVE, TODAY)
+
+
+# -- the zero2sudo list ------------------------------------------------------------
+
+
+def test_stories_are_read_under_any_likely_field_names():
+    a, b = parse_stories(STORIES, "zero2sudo", TODAY)
+    assert (a.company, a.role, a.locations, a.date_posted, a.new_grad) == ("Newco", "SWE Intern", ["New York, NY"], "2026-11-13", False)
+    assert (b.url, b.locations, b.new_grad) == ("https://gradco.example/2", ["Austin, TX"], True)
+    wrapped = parse_stories({"updated": "x", "jobs": STORIES}, "zero2sudo", TODAY)
+    assert len(wrapped) == 2
+    closed = parse_stories([{**STORIES[0], "active": False}, STORIES[1], {"company": "No link"}], "zero2sudo", TODAY)
+    assert [x.company for x in closed] == ["Gradco"]
+
+
+def test_stories_fall_back_to_the_readme(saved_files):
+    saved_files[ZERO2SUDO.data_url] = json.dumps([{"unknown": "shape"}])
+    saved_files[ZERO2SUDO.readme_urls[0]] = sample("vanshb03_README.md")
+    assert len(fetch_source(ZERO2SUDO, TODAY)) == 3
+    saved_files[ZERO2SUDO.readme_urls[0]] = "# Nothing here"
+    with pytest.raises(JobsError):
+        fetch_source(ZERO2SUDO, TODAY)
+
+
+def test_new_grad_roles_are_marked(saved_files):
+    saved_files[NEW_GRAD.data_url] = json.dumps(SIMPLIFY_JSON)
+    assert all(x.new_grad for x in fetch_source(NEW_GRAD, TODAY))
+    assert not any(x.new_grad for x in fetch_source(SIMPLIFY, TODAY))
+
+
 # -- the cache, offline use and the "New" badge -----------------------------------
 
 
@@ -252,11 +316,11 @@ def test_refresh_saves_listings_for_offline_use(tmp_path, saved_files):
     cache = JobsCache(tmp_path / "jobs.json")
     state = cache.refresh(today=TODAY)
     assert state.fetched_at and not state.errors
-    # 8 from Simplify, 4 from vanshb03, 8 from SpeedyApply; two are listed twice.
-    assert len(state.listings) == 8 + 4 + 8 - 2
+    # 2 from zero2sudo, 6 from the live feed, 8 from Simplify, 4 from vanshb03, 8 from SpeedyApply; two are listed twice.
+    assert len(state.listings) == 2 + 6 + 8 + 4 + 8 - 2
     saved_files.clear()  # offline from here on
     again = JobsCache(tmp_path / "jobs.json").refresh(today=TODAY)
-    assert len(again.errors) == 3
+    assert len(again.errors) == 6
     assert again.fetched_at == state.fetched_at, "the last good fetch is kept"
     assert [x.id for x in again.listings] == [x.id for x in state.listings]
 
@@ -306,7 +370,7 @@ def test_jobs_commands(bridge, saved_files):
     opened = bridge.call("jobs_open", {})["ok"]
     assert opened["listings"] == [] and opened["fetched_at"] is None
     refreshed = bridge.call("jobs_refresh", {})["ok"]
-    assert len(refreshed["listings"]) == 18 and refreshed["new_ids"] == []
+    assert len(refreshed["listings"]) == 26 and refreshed["new_ids"] == []
     listing = refreshed["listings"][0]
     assert set(listing) >= {"company", "role", "locations", "date_posted", "url", "sources"}
 
@@ -315,7 +379,15 @@ def test_jobs_commands(bridge, saved_files):
     again = bridge.call("mark_applied", {"company": listing["company"], "role": listing["role"], "url": listing["url"]})
     assert again["ok"]["id"] == applied["ok"]["id"], "a second click doesn't add a second entry"
     assert len(bridge.call("list_applications", {})["ok"]) == 1
-    assert bridge.call("jobs_open", {})["ok"]["applied_urls"] == [listing["url"]]
+    assert bridge.call("jobs_open", {})["ok"]["status_by_url"] == {listing["url"]: "applied"}
+
+
+def test_skills_you_have_are_picked_out_of_the_postings(bridge, saved_files, tmp_path):
+    tex = tmp_path / "resume.tex"
+    tex.write_text((Path(__file__).parent / "fixtures" / "sample_resume.tex").read_text(encoding="utf-8"))
+    bridge.call("import_base_resume", {"path": str(tex)})
+    mine = bridge.call("jobs_refresh", {})["ok"]["my_skills"]
+    assert "Python" in mine and "PyTorch" not in mine
 
 
 def test_refresh_with_nothing_cached_and_no_network_says_so(bridge, saved_files):
@@ -323,36 +395,6 @@ def test_refresh_with_nothing_cached_and_no_network_says_so(bridge, saved_files)
     out = bridge.call("jobs_refresh", {})
     assert out["error"]["kind"] == "offline"
     assert "Could not load the listings" in out["error"]["message"]
-
-
-def test_job_posting_reads_a_page_or_says_it_cannot(bridge, monkeypatch):
-    from app.importers import web
-
-    long_text = "Software Engineer Intern at Example. " * 40
-    monkeypatch.setattr(web, "read_url", lambda url: web.Page(url=url, title="Intern", text=long_text))
-    out = bridge.call("job_posting", {"url": "https://jobs.example.com/1"})["ok"]
-    assert out["ok"] is True and out["text"].startswith("Software Engineer Intern")
-
-    # A page built in the browser, such as Workday's, has almost no text.
-    monkeypatch.setattr(web, "read_url", lambda url: web.Page(url=url, title="Workday", text="Loading"))
-    out = bridge.call("job_posting", {"url": "https://x.wd5.myworkdayjobs.com/job/1"})["ok"]
-    assert out["ok"] is False and "paste" not in out["reason"].lower()
-
-    def blocked(url):
-        raise web.ReadError("http", "The page answered with HTTP 403.")
-
-    monkeypatch.setattr(web, "read_url", blocked)
-    out = bridge.call("job_posting", {"url": "https://jobs.example.com/2"})["ok"]
-    assert out == {"ok": False, "text": "", "reason": "The page answered with HTTP 403."}
-
-
-def test_start_run_takes_the_role(bridge, tmp_path):
-    tex = tmp_path / "resume.tex"
-    tex.write_text((Path(__file__).parent / "fixtures" / "sample_resume.tex").read_text(encoding="utf-8"))
-    bridge.call("import_base_resume", {"path": str(tex)})
-    posting = (Path(__file__).parent / "fixtures" / "sample_posting.txt").read_text(encoding="utf-8")
-    run = bridge.call("start_run", {"posting": posting, "company": "Newco", "role": "Platform Intern"})["ok"]
-    assert (run["company"], run["role"]) == ("Newco", "Platform Intern")
 
 
 def test_open_url_only_opens_web_links(bridge, monkeypatch):

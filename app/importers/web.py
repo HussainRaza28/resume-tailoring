@@ -18,7 +18,7 @@ from app.importers.files import MAX_BYTES, ReadError, pdf_text
 
 TIMEOUT = httpx2.Timeout(20.0, connect=10.0)
 # A plain client name: the request says what it is and nothing about the user.
-HEADERS = {"user-agent": "Tailor/0.1 (resume tailoring app)"}
+HEADERS = {"user-agent": "Tailor (resume tailoring app)"}
 _RESUME_WORDS = re.compile(r"\b(resume|résumé|cv|curriculum vitae)\b", re.IGNORECASE)
 
 

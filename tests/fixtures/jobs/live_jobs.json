@@ -1,0 +1,133 @@
+{
+ "generated_at": "2026-12-28T21:04:31Z",
+ "count": 6,
+ "jobs": [
+  {
+   "id": "greenhouse:clear:8507036",
+   "company": "CLEAR",
+   "title": "Conversational AI & Member Experience Intern",
+   "season": "Summer 2027",
+   "category": "Data & ML/AI",
+   "location": "New York, New York, United States",
+   "url": "https://job-boards.greenhouse.io/clear/jobs/8507036",
+   "posted_at": "2026-12-26T21:17:53-05:00",
+   "posted_at_source": "exact",
+   "first_seen_at": "2026-12-27T03:11:26Z",
+   "sponsorship": "unknown",
+   "salary": "$26/hr",
+   "skills": [
+    "LLMs"
+   ],
+   "program": "Internship",
+   "remote": false
+  },
+  {
+   "id": "oracle:hdhl.fa.us6.oraclecloud.com:1009005",
+   "company": "Stantec",
+   "title": "Data Scientist Intern - Water (Summer 2027)",
+   "season": "Summer 2027",
+   "category": "Data & ML/AI",
+   "location": "San Diego, CA, United States; Boston, MA, United States; Denver, CO, United States",
+   "url": "https://hdhl.fa.us6.oraclecloud.com/hcmUI/CandidateExperience/en/sites/CX_1/job/1009005",
+   "posted_at": "2026-11-23",
+   "posted_at_source": "date_only",
+   "first_seen_at": "2026-11-24T00:21:45Z",
+   "sponsorship": "unknown",
+   "salary": null,
+   "skills": [
+    "Python",
+    "SQL",
+    "PyTorch",
+    "TensorFlow",
+    "scikit-learn",
+    "Pandas",
+    "LLMs",
+    "Azure"
+   ],
+   "program": "Internship",
+   "remote": false
+  },
+  {
+   "id": "workable:connectprep:620BFD5091",
+   "company": "ConnectPrep",
+   "title": "Data Analyst Internship",
+   "season": "Not stated",
+   "category": "Data & ML/AI",
+   "location": "Washington, District of Columbia, United States (Remote)",
+   "url": "https://apply.workable.com/connectprep/j/620BFD5091/",
+   "posted_at": "2026-12-25T00:00:00.000Z",
+   "posted_at_source": "date_only",
+   "first_seen_at": "2026-12-25T21:51:41Z",
+   "sponsorship": "citizens-only",
+   "salary": null,
+   "skills": [
+    "Python",
+    "SQL",
+    "Pandas",
+    "Tableau"
+   ],
+   "program": "Internship",
+   "remote": true
+  },
+  {
+   "id": "greenhouse:oceanx:6301295004",
+   "company": "OceanX",
+   "title": "Data & AI Intern",
+   "season": "Summer 2027",
+   "category": "Data & ML/AI",
+   "location": "New York City, NY",
+   "url": "https://job-boards.greenhouse.io/oceanx/jobs/6301295004",
+   "posted_at": "2026-12-23T16:28:54-05:00",
+   "posted_at_source": "exact",
+   "first_seen_at": "2026-12-23T21:51:28Z",
+   "sponsorship": "no-sponsorship",
+   "salary": "$20/hr",
+   "skills": [
+    "Python",
+    "TypeScript",
+    "JavaScript",
+    "SQL",
+    "Git",
+    "PostgreSQL"
+   ],
+   "program": "Internship",
+   "remote": false
+  },
+  {
+   "id": "ashby:goaly:6839db90-003c-4d0c-811a-f1bfebca53db",
+   "company": "Goaly",
+   "title": "Applied AI Engineer Intern — Summer 2027",
+   "season": "Summer 2027",
+   "category": "Data & ML/AI",
+   "location": "Palo Alto, CA, USA",
+   "url": "https://jobs.ashbyhq.com/goaly/6839db90-003c-4d0c-811a-f1bfebca53db",
+   "posted_at": "2026-12-09T20:17:21.681+00:00",
+   "posted_at_source": "exact",
+   "first_seen_at": "2026-12-09T23:40:04Z",
+   "sponsorship": "offers",
+   "salary": null,
+   "skills": [
+    "LLMs"
+   ],
+   "program": "Internship",
+   "remote": false
+  },
+  {
+   "id": "rippling:greenlancer:2881d279-dd39-48d8-a046-e970829c6bdc",
+   "company": "GreenLancer",
+   "title": "Software Engineer Intern - Summer 2027 Internship",
+   "season": "Summer 2027",
+   "category": "Software",
+   "location": "Detroit, MI",
+   "url": "https://ats.rippling.com/greenlancer/jobs/2881d279-dd39-48d8-a046-e970829c6bdc",
+   "posted_at": null,
+   "posted_at_source": null,
+   "first_seen_at": "2026-12-17T16:47:30Z",
+   "sponsorship": "unknown",
+   "salary": null,
+   "skills": [],
+   "program": "Internship",
+   "remote": false
+  }
+ ]
+}

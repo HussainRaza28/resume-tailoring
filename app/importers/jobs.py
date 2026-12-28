@@ -1,22 +1,28 @@
-"""Internship listings from three GitHub repos, for the Jobs screen.
+"""Job listings from public lists on GitHub, for the Jobs screen.
 
-The sources are fixed: SimplifyJobs/Summer2027-Internships,
-vanshb03/Summer2027-Internships and speedyapply/2027-SWE-College-Jobs.
-Simplify and vanshb03 publish their listings as a JSON file in the repo (the
-same format), which is read first. speedyapply publishes only Markdown tables
-in its README files, so those are parsed. If a JSON file can't be read, that
-repo's README table is parsed the same way. Only internship lists are read.
+- zero2sudo: the roles @zero2sudo posts in Instagram stories, kept as a list by
+  officialjackliu/zero2sudo-jobs. Stories disappear after a day and need an
+  Instagram login, so this list is the way to see them later.
+- Live feed: zshah101's list, rebuilt through the day from more than 5,000
+  companies' own career pages, often within the hour. It also says what a role
+  pays, which skills it names and whether it sponsors a visa.
+- SimplifyJobs, vanshb03 and speedyapply: the large student-run lists.
+- SimplifyJobs' New-Grad-Positions, for full-time roles.
 
-Closed listings are dropped. A posting that appears in more than one repo is
-shown once, with every source. Each listing says whether it is in the US and
-whether it needs a Master's or PhD. The last good fetch is kept in the data
-folder, so the list still opens offline.
+Most publish a JSON file in the repo, which is read first. If it can't be
+read, or there is none, the tables in the README are read instead.
+
+Closed listings are dropped. A posting on more than one list is shown once,
+with every source. Each listing says whether it is in the US, whether it needs
+a Master's or PhD, and whether it is an internship or a full-time role. The
+last good fetch is kept in the data folder, so the list still opens offline.
 """
 
 from __future__ import annotations
 
 import json
 import re
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
@@ -31,7 +37,7 @@ from app.importers import places
 # The JSON file is about 13 MB, larger than anything the facts import reads.
 MAX_BYTES = 40 * 1024 * 1024
 TIMEOUT = httpx2.Timeout(30.0, connect=10.0)
-HEADERS = {"user-agent": "Tailor/0.1 (resume tailoring app)"}
+HEADERS = {"user-agent": "Tailor (resume tailoring app)"}
 RAW = "https://raw.githubusercontent.com"
 
 
@@ -44,6 +50,37 @@ class JobSource:
     data_url: str | None
     # README files with listing tables: the fallback, or the only source.
     readme_urls: tuple[str, ...]
+    # How the data file is laid out: "simplify", "live" or "stories".
+    layout: str = "simplify"
+    new_grad: bool = False
+
+
+# HEAD is the repo's default branch, whatever it's called.
+ZERO2SUDO = JobSource(
+    id="zero2sudo",
+    name="zero2sudo",
+    repo="officialjackliu/zero2sudo-jobs",
+    data_url=f"{RAW}/officialjackliu/zero2sudo-jobs/HEAD/jobs.json",
+    readme_urls=(f"{RAW}/officialjackliu/zero2sudo-jobs/HEAD/README.md",),
+    layout="stories",
+)
+_LIVE_REPO = "zshah101/Automated-List-Of-Summer-2027-and-Fall-2026-Tech-Internships"
+LIVE = JobSource(
+    id="live",
+    name="Live feed",
+    repo=_LIVE_REPO,
+    data_url=f"{RAW}/{_LIVE_REPO}/main/docs/api/jobs.json",
+    readme_urls=(),
+    layout="live",
+)
+NEW_GRAD = JobSource(
+    id="simplify-new-grad",
+    name="Simplify new grad",
+    repo="SimplifyJobs/New-Grad-Positions",
+    data_url=f"{RAW}/SimplifyJobs/New-Grad-Positions/dev/.github/scripts/listings.json",
+    readme_urls=(f"{RAW}/SimplifyJobs/New-Grad-Positions/dev/README.md",),
+    new_grad=True,
+)
 
 
 SIMPLIFY = JobSource(
@@ -71,7 +108,8 @@ VANSH = JobSource(
     data_url=f"{RAW}/vanshb03/Summer2027-Internships/dev/.github/scripts/listings.json",
     readme_urls=(f"{RAW}/vanshb03/Summer2027-Internships/dev/README.md",),
 )
-SOURCES = (SIMPLIFY, VANSH, SPEEDYAPPLY)
+# In the order the source filter shows them.
+SOURCES = (ZERO2SUDO, LIVE, SIMPLIFY, VANSH, SPEEDYAPPLY, NEW_GRAD)
 
 
 class Listing(BaseModel):
@@ -90,6 +128,15 @@ class Listing(BaseModel):
     advanced_degree: bool = False
     # At least one of its locations is in the US (see places.py).
     us: bool = False
+    # A full-time role for new graduates. Everything else is an internship or a co-op.
+    new_grad: bool = False
+    # When it was posted, to the minute, for the lists that say. Empty otherwise.
+    posted_at: str = ""
+    # What the live feed reads out of the posting. Empty when it doesn't say.
+    pay: str = ""
+    skills: list[str] = []
+    # "citizens" (US citizens only), "no" (no visa sponsorship) or "yes".
+    visa: str = ""
 
 
 class JobsError(Exception):
@@ -120,12 +167,25 @@ def fetch_source(source: JobSource, today: date) -> list[Listing]:
     """One source's open listings: from its data file if it has one, otherwise its README tables."""
     if source.data_url:
         try:
-            return parse_listings_json(json.loads(fetch_text(source.data_url)), source.name)
-        except (JobsError, ValueError, KeyError, TypeError):
-            pass  # fall back to the README below
+            data = json.loads(fetch_text(source.data_url))
+            if source.layout == "live":
+                return parse_live(data, source.name)
+            if source.layout == "stories":
+                return parse_stories(data, source.name, today)
+            return parse_listings_json(data, source.name, source.new_grad)
+        except JobsError:
+            if not source.readme_urls:
+                raise
+        except (ValueError, KeyError, TypeError, AttributeError) as e:
+            if not source.readme_urls:
+                raise JobsError("format", "The list has a new layout this version can't read.") from e
     listings: list[Listing] = []
     for url in source.readme_urls:
         listings += parse_readme(fetch_text(url), source.name, today)
+    for x in listings:
+        x.new_grad = x.new_grad or source.new_grad
+    if source.readme_urls and not listings:
+        raise JobsError("format", "The list has a new layout this version can't read.")
     return listings
 
 
@@ -137,7 +197,7 @@ _TRACKING = {"ref", "source", "gh_src"}
 
 
 def canonical_url(url: str) -> str:
-    """The posting's address without tracking parameters, for spotting the same job in both repos."""
+    """The posting's address without tracking parameters, for spotting the same job on two lists."""
     parts = urlparse(url.strip())
     query = [(k, v) for k, v in parse_qsl(parts.query) if not k.lower().startswith("utm_") and k.lower() not in _TRACKING]
     path = parts.path.rstrip("/")
@@ -182,7 +242,7 @@ def _listing(
     )
 
 
-def parse_listings_json(data: list[dict], source: str) -> list[Listing]:
+def parse_listings_json(data: list[dict], source: str, new_grad: bool = False) -> list[Listing]:
     """A listings.json in Simplify's format (Simplify and vanshb03): every listing ever posted, with ``active``."""
     out = []
     for item in data:
@@ -194,7 +254,97 @@ def parse_listings_json(data: list[dict], source: str) -> list[Listing]:
             item["company_name"], item["title"], item.get("locations") or [], posted, item["url"], source, advanced
         )
         if listing:
+            listing.new_grad = new_grad
+            listing.visa = _VISA_SIMPLIFY.get(str(item.get("sponsorship") or ""), "")
             out.append(listing)
+    return out
+
+
+# How each list words its visa note.
+_VISA_SIMPLIFY = {
+    "U.S. Citizenship is Required": "citizens", "Does Not Offer Sponsorship": "no", "Offers Sponsorship": "yes",
+}
+_VISA_LIVE = {"citizens-only": "citizens", "no": "no", "no-sponsorship": "no", "yes": "yes", "offers": "yes"}
+
+
+def _day(text: object) -> date | None:
+    """The day in an ISO date or timestamp, or in Unix seconds."""
+    if isinstance(text, (int, float)) and text > 0:
+        return datetime.fromtimestamp(text, tz=UTC).date()
+    try:
+        return datetime.fromisoformat(str(text).strip().replace("Z", "+00:00")).date()
+    except ValueError:
+        return None
+
+
+def _utc(text: object) -> str:
+    """A timestamp in UTC, so times from different offices sort together. Empty when there isn't one."""
+    try:
+        return datetime.fromisoformat(str(text).replace("Z", "+00:00")).astimezone(UTC).isoformat(timespec="seconds")
+    except ValueError:
+        return ""
+
+
+def parse_live(data: dict, source: str) -> list[Listing]:
+    """The live feed's jobs.json: open roles only, each with its company's own posting date."""
+    out = []
+    for item in data["jobs"]:
+        posted = _day(item.get("posted_at")) or _day(item.get("first_seen_at"))
+        if posted is None:
+            continue
+        # "New York, New York, United States; Austin, Texas, United States"
+        places_ = [p for p in re.split(r"\s*[;|]\s*", item.get("location") or "") if p]
+        listing = _listing(item["company"], item["title"], places_, posted, item["url"], source,
+                           needs_advanced_degree(item["title"]))
+        if listing is None:
+            continue
+        exact = item.get("posted_at") if item.get("posted_at_source") == "exact" else item.get("first_seen_at")
+        listing.posted_at = _utc(exact)
+        listing.pay = str(item.get("salary") or "")
+        listing.skills = [str(x) for x in item.get("skills") or []]
+        listing.visa = _VISA_LIVE.get(str(item.get("sponsorship") or "").lower(), "")
+        listing.new_grad = "grad" in str(item.get("program") or "").lower()
+        out.append(listing)
+    return out
+
+
+# The names a hand-kept list might use for the same thing, most likely first.
+_STORY_FIELDS = {
+    "company": ("company", "company_name", "employer"),
+    "role": ("role", "title", "position", "job_title"),
+    "url": ("link", "url", "apply_url", "application_link", "apply_link", "application_url"),
+    "location": ("location", "locations"),
+    "date": ("date_seen", "date_posted", "date_added", "date", "posted_at"),
+    "kind": ("type", "kind", "category", "level", "program"),
+}
+
+
+def parse_stories(data: object, source: str, today: date) -> list[Listing]:
+    """The list kept from @zero2sudo's stories.
+
+    It's edited by hand and its layout isn't promised, so each field is looked
+    for under the names it's likely to have, and an entry without a company, a
+    title or a link is skipped.
+    """
+    if isinstance(data, dict):
+        data = next((v for v in data.values() if isinstance(v, list)), [])
+    out = []
+    for item in data if isinstance(data, list) else []:
+        if not isinstance(item, dict) or item.get("active") is False or item.get("closed") is True:
+            continue
+        got = {
+            name: next((item[k] for k in keys if item.get(k)), None) for name, keys in _STORY_FIELDS.items()
+        }
+        places_ = got["location"] if isinstance(got["location"], list) else re.split(r"\s*[;|]\s*", str(got["location"] or ""))
+        listing = _listing(str(got["company"] or ""), str(got["role"] or ""), [str(p) for p in places_],
+                           _day(got["date"]) or today, str(got["url"] or ""), source,
+                           needs_advanced_degree(str(got["role"] or "")))
+        if listing:
+            words = f"{got['kind'] or ''} {listing.role}".lower()
+            listing.new_grad = "grad" in words and "intern" not in words
+            out.append(listing)
+    if data and not out:
+        raise JobsError("format", "The list has a new layout this version can't read.")
     return out
 
 
@@ -333,6 +483,10 @@ def _absorb(into: Listing, other: Listing) -> None:
     into.date_posted = min(into.date_posted, other.date_posted)
     into.advanced_degree = into.advanced_degree or other.advanced_degree
     into.us = into.us or other.us
+    into.posted_at = into.posted_at or other.posted_at
+    into.pay = into.pay or other.pay
+    into.skills = into.skills or other.skills
+    into.visa = into.visa or other.visa
 
 
 def merge(groups: list[list[Listing]]) -> list[Listing]:
@@ -363,7 +517,7 @@ def merge(groups: list[list[Listing]]) -> list[Listing]:
                 by_job.setdefault(_same_job_key(listing), []).append(kept)
             else:
                 _absorb(seen, listing)
-    return sorted(by_id.values(), key=lambda x: (x.date_posted, x.company.lower()), reverse=True)
+    return sorted(by_id.values(), key=lambda x: (x.posted_at[:19] or x.date_posted, x.company.lower()), reverse=True)
 
 
 # ---------------------------------------------------------------------------
@@ -414,16 +568,18 @@ class JobsCache:
         return state
 
     def refresh(self, fetch=fetch_source, today: date | None = None) -> JobsState:
-        """Fetch both sources. A source that fails keeps its listings from the last good fetch."""
+        """Fetch every list at once. One that fails keeps its listings from the last good fetch."""
         state = self.load()
         today = today or datetime.now(UTC).date()
         stamp = now_iso()
         first_seen = {x.id: x.first_seen_at for x in state.listings}
         groups: list[list[Listing]] = []
         errors: dict[str, str] = {}
-        for source in SOURCES:
+        with ThreadPoolExecutor(max_workers=len(SOURCES)) as pool:
+            waiting = [(source, pool.submit(fetch, source, today)) for source in SOURCES]
+        for source, result in waiting:
             try:
-                groups.append(fetch(source, today))
+                groups.append(result.result())
             except JobsError as e:
                 errors[source.name] = e.message
                 groups.append([x for x in state.listings if source.name in x.sources])
