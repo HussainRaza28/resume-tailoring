@@ -10,15 +10,14 @@
  * can't prove: that Workday itself behaves like the stand-in. That needs the
  * debug report from a real application.
  */
-import { type BrowserContext, type Page, type Worker, chromium, expect, test } from "@playwright/test";
-import { mkdtempSync, readFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { type BrowserContext, type Page, type Worker, expect, test } from "@playwright/test";
+import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { PROFILE as SAMPLE } from "../test/sampleProfile";
+import { launch } from "./launch";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
-const DIST = join(HERE, "..", "dist");
 const MOCK = readFileSync(join(HERE, "workday-mock.html"), "utf8");
 const URL = "https://acme.wd1.myworkdayjobs.com/en-US/careers/job/Intern/apply/applyManually";
 
@@ -41,12 +40,7 @@ let context: BrowserContext;
 let worker: Worker;
 
 test.beforeAll(async () => {
-  context = await chromium.launchPersistentContext(mkdtempSync(join(tmpdir(), "tailor-live-")), {
-    headless: true,
-    channel: "chromium",
-    args: [`--disable-extensions-except=${DIST}`, `--load-extension=${DIST}`],
-  });
-  worker = context.serviceWorkers()[0] ?? (await context.waitForEvent("serviceworker"));
+  ({ context, worker } = await launch());
   await context.route("https://acme.wd1.myworkdayjobs.com/**", (route) => route.fulfill({ contentType: "text/html", body: MOCK }));
 });
 
