@@ -1,324 +1,158 @@
-import type React from "react";
+/** The frame: the sidebar, and whichever screen is open. */
 import { useCallback, useEffect, useMemo, useState } from "react";
-import CollapsingSidebar, { useCollapsed } from "./blocks/CollapsingSidebar";
-import CommandBar, { type Command } from "./blocks/CommandBar";
-import Menu, { type MenuOption } from "./blocks/Menu";
-import { useToast } from "./blocks/ToastStack";
-import { IconBriefcase, IconChevron, IconFacts, IconJobs, IconPlus, IconSearch, IconSettings, IconSidebar, IconTheme, Mark } from "./components/icons";
-import { type AppInfo, type RunRecord, type RunState, type Settings, api, modelLabel, providerLabel } from "./lib/api";
-import { APP_NAME } from "./lib/config";
-import { shortDate } from "./lib/format";
-import { isCmdError } from "./lib/ipc";
-import { modKey, pickTexFile } from "./lib/platform";
-import FactsScreen from "./screens/FactsScreen";
-import JobsScreen, { type TailorRequest } from "./screens/JobsScreen";
+import { BriefcaseBusiness, FileText, LayoutList, PanelLeft, Plus, Settings as Gear, UserRound } from "lucide-react";
+import { BASE, type Application, modelLabel } from "./lib/api";
+import { errorText } from "./lib/ipc";
+import { NavContext, type Route } from "./lib/nav";
+import { isMod, modKey } from "./lib/platform";
+import { changeSetting, loadApp, useStore, watchOutside } from "./lib/store";
+import { useOpenApplication } from "./lib/useOpen";
+import AboutScreen from "./screens/AboutScreen";
+import ApplicationsScreen from "./screens/ApplicationsScreen";
+import HomeScreen from "./screens/HomeScreen";
+import JobsScreen from "./screens/JobsScreen";
 import SettingsScreen from "./screens/SettingsScreen";
-import TailorScreen from "./screens/TailorScreen";
-import TrackerScreen from "./screens/TrackerScreen";
+import WorkspaceScreen from "./screens/WorkspaceScreen";
+import Toasts from "./ui/Toasts";
 
-type Screen = "tailor" | "jobs" | "tracker" | "facts" | "settings";
+const NAV = [
+  { screen: "jobs", label: "Jobs", icon: BriefcaseBusiness },
+  { screen: "applications", label: "Applications", icon: LayoutList },
+  { screen: "about", label: "About me", icon: UserRound },
+] as const;
+const RECENT = 14;
 
-const MODEL_OPTIONS: MenuOption[] = [
-  { value: "claude_code:sonnet", label: "Claude Code, Sonnet", detail: "Uses your Claude plan", group: "Claude" },
-  { value: "claude_code:opus", label: "Claude Code, Opus", detail: "Uses your Claude plan, slower", group: "Claude" },
-  { value: "claude_api:claude-sonnet-5-5", label: "Claude API, Sonnet 5.5", detail: "API key · prompt caching", group: "Claude" },
-  { value: "claude_api:claude-opus-5-5", label: "Claude API, Opus 5.5", detail: "API key · costs more", group: "Claude" },
-  { value: "codex:default", label: "ChatGPT (Codex)", detail: "Uses your ChatGPT plan", group: "Other providers" },
-  { value: "gemini:", label: "Gemini", detail: "Free tier, uses the model set in Settings", group: "Other providers" },
-  { value: "ollama:", label: "Ollama", detail: "Local, offline", group: "Other providers" },
-  { value: "demo:demo", label: "Offline demo", detail: "No key, placeholder output", group: "Other providers" },
-];
+function useTheme(): [string, (t: string) => void] {
+  const theme = useStore((s) => s.settings.theme ?? "light");
+  useEffect(() => {
+    const dark = window.matchMedia("(prefers-color-scheme: dark)");
+    const apply = () => {
+      document.documentElement.dataset.theme = theme === "dark" || (theme === "system" && dark.matches) ? "dark" : "light";
+    };
+    apply();
+    dark.addEventListener("change", apply);
+    return () => dark.removeEventListener("change", apply);
+  }, [theme]);
+  return [theme, (t) => void changeSetting("theme", t)];
+}
 
-/** The model a provider uses when Settings has none saved. */
-export const DEFAULT_MODELS: Record<string, string> = {
-  claude_api: "claude-sonnet-5-5",
-  claude_code: "sonnet",
-  codex: "default",
-  gemini: "gemini-flash-latest",
-  demo: "demo",
-};
+function Sidebar({ route, go }: { route: Route; go: (r: Route) => void }) {
+  const applications = useStore((s) => s.applications);
+  const turns = useStore((s) => s.turns);
+  const settings = useStore((s) => s.settings);
+  const { open, opening } = useOpenApplication();
+  const recent = applications.slice(0, RECENT);
+  const at = (screen: string) => (route.screen === screen ? "page" : undefined);
+  const isOpen = (a: Application) => route.screen === "workspace" && route.doc === a.run_id;
 
-function applyTheme(theme: string) {
-  const dark = theme === "dark" || (theme === "system" && window.matchMedia("(prefers-color-scheme: dark)").matches);
-  document.documentElement.dataset.theme = dark ? "dark" : "light";
+  return (
+    <nav className="sidebar" aria-label="Main">
+      <button type="button" className="new-app" aria-current={at("home")} title={`New application ${modKey}N`} onClick={() => go({ screen: "home" })}>
+        <Plus size={16} /> New application
+      </button>
+      <ul className="nav">
+        {NAV.map(({ screen, label, icon: Icon }) => (
+          <li key={screen}>
+            <button type="button" aria-current={at(screen)} onClick={() => go({ screen })}>
+              <Icon size={16} /> {label}
+            </button>
+          </li>
+        ))}
+        <li>
+          <button type="button" aria-current={route.screen === "workspace" && route.doc === BASE ? "page" : undefined} onClick={() => go({ screen: "workspace", doc: BASE })}>
+            <FileText size={16} /> Main resume
+          </button>
+        </li>
+      </ul>
+      {recent.length > 0 && (
+        <div className="recent">
+          <h2>Recent</h2>
+          <ul>
+            {recent.map((a) => (
+              <li key={a.id}>
+                <button type="button" aria-current={isOpen(a) ? "page" : undefined} title={[a.company, a.role].filter(Boolean).join(", ")} onClick={() => void open(a)}>
+                  <span className="recent-name">{a.company || "New application"}</span>
+                  <span className="recent-role">{a.role}</span>
+                  {(opening === a.id || (a.run_id && turns[a.run_id])) && <span className="spinner" aria-label="Working" />}
+                </button>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+      <span className="grow" />
+      <button type="button" className="nav-settings" aria-current={at("settings")} title="Settings" onClick={() => go({ screen: "settings" })}>
+        <Gear size={16} />
+        <span>
+          Settings
+          <span>{modelLabel(settings)}</span>
+        </span>
+      </button>
+    </nav>
+  );
 }
 
 export default function App() {
-  const toast = useToast();
-  // Browser-only deep links (mock mode): ?screen=settings, ?run=sample&step=done
-  const params = new URLSearchParams(window.location.search);
-  const [screen, setScreen] = useState<Screen>(() => (["jobs", "tracker", "facts", "settings"].includes(params.get("screen") ?? "") ? (params.get("screen") as Screen) : "tailor"));
-  const [collapsed, setCollapsed] = useCollapsed();
-  const [cmdOpen, setCmdOpen] = useState(false);
-  const [info, setInfo] = useState<AppInfo | null>(null);
-  const [settings, setSettings] = useState<Settings>({});
-  const [runs, setRuns] = useState<RunRecord[]>([]);
-  const [runId, setRunId] = useState<string | null>(() => params.get("run"));
-  const [current, setCurrent] = useState<RunState | null>(null);
-  const [theme, setThemeState] = useState<string>(() => {
-    try {
-      return localStorage.getItem("theme") ?? "dark";
-    } catch {
-      return "dark";
-    }
-  });
+  const info = useStore((s) => s.info);
+  const [error, setError] = useState<string | null>(null);
+  const [route, setRoute] = useState<Route>({ screen: "home" });
+  const [sidebar, setSidebar] = useState(() => localStorage.getItem("sidebar") !== "hidden");
+  const [theme, setTheme] = useTheme();
 
-  const loadRuns = useCallback(() => api.listRuns().then(setRuns).catch(() => setRuns([])), []);
+  const go = useCallback((next: Route) => setRoute(next), []);
+  const nav = useMemo(() => ({ route, go }), [route, go]);
+  const toggleSidebar = useCallback(() => {
+    setSidebar((shown) => {
+      localStorage.setItem("sidebar", shown ? "hidden" : "shown");
+      return !shown;
+    });
+  }, []);
 
   useEffect(() => {
-    api.appInfo().then(setInfo).catch(() => {});
-    api
-      .getSettings()
-      .then((s) => {
-        setSettings(s);
-        if (s.theme) setThemeState(s.theme);
-      })
-      .catch(() => {});
-    loadRuns();
-  }, [loadRuns]);
-
-  useEffect(() => {
-    applyTheme(theme);
-    try {
-      localStorage.setItem("theme", theme);
-    } catch {
-      /* in-memory only */
-    }
-    if (theme !== "system") return;
-    const mq = window.matchMedia("(prefers-color-scheme: dark)");
-    const on = () => applyTheme("system");
-    mq.addEventListener("change", on);
-    return () => mq.removeEventListener("change", on);
-  }, [theme]);
-
-  const setSetting = useCallback((k: keyof Settings, v: string) => {
-    setSettings((s) => ({ ...s, [k]: v }));
-    api.setSetting(k, v).catch(() => {});
+    loadApp().catch((e) => setError(errorText(e)));
+    return watchOutside();
   }, []);
-
-  const setTheme = useCallback(
-    (t: string) => {
-      setThemeState(t);
-      setSetting("theme", t);
-    },
-    [setSetting],
-  );
-
-  const provider = settings.provider ?? "claude_code";
-  const model = settings[`model.${provider}` as keyof Settings] ?? DEFAULT_MODELS[provider] ?? "";
-
-  const importResume = useCallback(async () => {
-    const path = await pickTexFile();
-    if (!path) return;
-    try {
-      await api.importBaseResume(path);
-      setInfo(await api.appInfo());
-      toast.push({ tone: "success", title: "Base resume saved", body: "It stays in your private data folder." });
-    } catch (e) {
-      toast.push({ tone: "error", title: "That file could not be used", body: isCmdError(e) ? e.message : String(e) });
-    }
-  }, [toast]);
-
-  /* A listing picked on the Jobs screen, waiting to be tailored. */
-  const [prefill, setPrefill] = useState<TailorRequest | null>(null);
-
-  const newRun = useCallback(() => {
-    setRunId(null);
-    setCurrent(null);
-    setPrefill(null);
-    setScreen("tailor");
-  }, []);
-
-  const tailorListing = useCallback((request: TailorRequest) => {
-    setRunId(null);
-    setCurrent(null);
-    setPrefill(request);
-    setScreen("tailor");
-  }, []);
-
-  const openRun = useCallback((id: string) => {
-    setRunId(id);
-    setScreen("tailor");
-  }, []);
-
-  const onRunChanged = useCallback(
-    (r: RunState | null) => {
-      setCurrent(r);
-      if (r && r.id !== runId) setRunId(r.id);
-      loadRuns();
-    },
-    [runId, loadRuns],
-  );
-
-  /* global shortcuts */
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      const mod = e.metaKey || e.ctrlKey;
-      if (mod && e.key.toLowerCase() === "k") {
-        e.preventDefault();
-        setCmdOpen((o) => !o);
-      } else if (mod && e.key.toLowerCase() === "b") {
-        e.preventDefault();
-        setCollapsed((c) => !c);
-      } else if (mod && e.key.toLowerCase() === "n") {
-        e.preventDefault();
-        newRun();
-      } else if (mod && e.key === ",") {
-        e.preventDefault();
-        setScreen("settings");
-      }
+      if (!isMod(e) || e.shiftKey || e.altKey) return;
+      if (e.key === "n") go({ screen: "home" });
+      else if (e.key === "b") toggleSidebar();
+      else if (e.key === ",") go({ screen: "settings" });
+      else return;
+      e.preventDefault();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [newRun, setCollapsed]);
+  }, [go, toggleSidebar]);
 
-  const emit = (cmd: string) => window.dispatchEvent(new CustomEvent("tailor:cmd", { detail: cmd }));
-  const commands: Command[] = useMemo(() => {
-    const base: Command[] = [
-      { id: "new", group: "Tailor", label: "New tailoring run", hint: `${modKey}N`, icon: <IconPlus />, run: newRun },
-      { id: "run", group: "Tailor", label: current ? "Next step" : "Tailor the pasted posting", hint: `${modKey}↵`, keywords: "run start continue", icon: <IconTheme />, run: () => emit(current ? (current.rewrites.length ? "done" : "rewrite") : "run") },
-      { id: "accept-all", group: "Tailor", label: "Accept every rewrite that passed the checks", icon: <IconPlus />, keywords: "approve all", run: () => emit("accept-all") },
-      { id: "done", group: "Tailor", label: "Go to Done", keywords: "pdf save export score", icon: <IconPlus />, run: () => emit("done") },
-      { id: "jobs", group: "Go to", label: "Jobs", icon: <IconJobs />, keywords: "internships listings simplify speedyapply", run: () => setScreen("jobs") },
-      { id: "tracker", group: "Go to", label: "Applications", icon: <IconBriefcase />, keywords: "tracker", run: () => setScreen("tracker") },
-      { id: "facts", group: "Go to", label: "Facts bank", icon: <IconFacts />, run: () => setScreen("facts") },
-      { id: "settings", group: "Go to", label: "Settings", hint: `${modKey},`, icon: <IconSettings />, keywords: "keys api model stopwatch baseline", run: () => setScreen("settings") },
-      { id: "theme", group: "View", label: theme === "light" ? "Switch to dark theme" : "Switch to light theme", icon: <IconTheme />, run: () => setTheme(theme === "light" ? "dark" : "light") },
-      { id: "sidebar", group: "View", label: collapsed ? "Expand sidebar" : "Collapse sidebar", hint: `${modKey}B`, icon: <IconSidebar />, run: () => setCollapsed((c) => !c) },
-      { id: "resume", group: "Base resume", label: "Choose base resume .tex", icon: <IconFacts />, run: importResume },
-    ];
-    for (const m of MODEL_OPTIONS) {
-      base.push({
-        id: `model-${m.value}`,
-        group: "Model",
-        label: `Use ${m.label}`,
-        keywords: "provider model switch",
-        run: () => {
-          const [p, mod] = m.value.split(":");
-          setSetting("provider", p);
-          if (mod) setSetting(`model.${p}` as keyof Settings, mod);
-        },
-      });
-    }
-    for (const r of runs.slice(0, 30)) {
-      base.push({ id: `run-${r.id}`, group: "History", label: `${r.company || "Untitled"}${r.role ? `, ${r.role}` : ""}`, keywords: shortDate(r.created_at), run: () => openRun(r.id) });
-    }
-    return base;
-  }, [current, newRun, theme, collapsed, importResume, runs, openRun, setTheme, setSetting, setCollapsed]);
-
-  const crumb = screen === "tailor" ? (current ? current.company || "Untitled posting" : "New posting") : screen === "jobs" ? "Jobs" : screen === "tracker" ? "Applications" : screen === "facts" ? "Facts bank" : "Settings";
-  const nav: { id: Screen; label: string; icon: React.ReactNode; hint?: string }[] = [
-    { id: "tailor", label: "Tailor", icon: <IconPlus />, hint: `${modKey}N` },
-    { id: "jobs", label: "Jobs", icon: <IconJobs /> },
-    { id: "tracker", label: "Applications", icon: <IconBriefcase /> },
-    { id: "facts", label: "Facts bank", icon: <IconFacts /> },
-    { id: "settings", label: "Settings", icon: <IconSettings /> },
-  ];
-
-  return (
-    <div className="shell">
-      <CollapsingSidebar collapsed={collapsed}>
-        <div className="brand">
-          <button className="btn btn-icon" style={{ width: "auto", padding: 0 }} onClick={() => collapsed && setCollapsed(false)} aria-label={collapsed ? "Expand sidebar" : APP_NAME} title={collapsed ? "Expand sidebar" : undefined}>
-            <Mark />
-          </button>
-          <span className="brand-name">{APP_NAME}</span>
-          <button className="btn btn-icon collapse-btn" onClick={() => setCollapsed(true)} aria-label="Collapse sidebar" title={`Collapse (${modKey}B)`}>
-            <IconSidebar />
-          </button>
-        </div>
-        <nav className="nav" aria-label="Main">
-          {nav.map((n) => (
-            <button
-              key={n.id}
-              className="nav-item"
-              aria-current={screen === n.id ? "page" : undefined}
-              title={collapsed ? n.label : undefined}
-              aria-label={n.label}
-              onClick={() => (n.id === "tailor" ? newRun() : setScreen(n.id))}
-            >
-              {n.icon}
-              <span className="nav-label">{n.label}</span>
-              {n.hint && <span className="kbd">{n.hint}</span>}
-            </button>
-          ))}
-        </nav>
-        <div className="group-label">
-          <span>History</span>
-          <span className="num">{runs.length || ""}</span>
-        </div>
-        <div className="history">
-          {runs.length === 0 && <p className="small faint" style={{ padding: "4px 10px" }}>Tailored resumes show up here.</p>}
-          {runs.map((r) => (
-            <button key={r.id} className="history-item" aria-current={screen === "tailor" && runId === r.id} onClick={() => openRun(r.id)}>
-              <span className="history-company">{r.company || "Untitled posting"}</span>
-              <span className="history-date num">{shortDate(r.created_at)}</span>
-              <span className="history-role">
-                {[r.role, r.status === "exported" ? "exported" : r.status === "failed" ? "stopped" : ""].filter(Boolean).join(" · ") || "–"}
-              </span>
-            </button>
-          ))}
-        </div>
-        <div className="sidebar-foot">
-          <span style={{ width: 8, height: 8, borderRadius: 99, background: info?.has_base_resume ? "var(--accent)" : "var(--negative)", flex: "none" }} />
-          <span className="sidebar-foot-text">{info?.has_base_resume ? "base_resume.tex" : "No base resume"}</span>
-        </div>
-      </CollapsingSidebar>
-
-      <div className="main">
-        <header className="topbar">
-          <div className="crumbs">
-            {collapsed ? null : <span className="muted">{screen === "tailor" ? "Tailor" : APP_NAME}</span>}
-            {collapsed ? null : <span className="sep">/</span>}
-            <span className="current">{crumb}</span>
-          </div>
-          <button className="cmd-hint" onClick={() => setCmdOpen(true)} aria-label="Open the command bar">
-            <IconSearch />
-            <span>Search history or run a command</span>
-            <span className="kbd">{modKey}K</span>
-          </button>
-          <div className="topbar-right">
-            <Menu
-              label="Provider and model"
-              value={`${provider}:${provider === "gemini" || provider === "ollama" ? "" : model}`}
-              options={MODEL_OPTIONS}
-              onChange={(v) => {
-                const [p, m] = v.split(":");
-                setSetting("provider", p);
-                if (m) setSetting(`model.${p}` as keyof Settings, m);
-              }}
-              trigger={
-                <>
-                  <span className="muted">{providerLabel(provider)}</span>
-                  <span>{model ? modelLabel(model) : "Pick a model"}</span>
-                  <IconChevron />
-                </>
-              }
-            />
-          </div>
-        </header>
-
-        {screen === "tailor" && (
-          <TailorScreen
-            runId={runId}
-            settings={settings}
-            provider={provider}
-            model={model}
-            onRunChanged={onRunChanged}
-            openSettings={() => setScreen("settings")}
-            importResume={importResume}
-            hasBase={!!info?.has_base_resume}
-            setExportDir={(d) => setSetting("export_dir", d)}
-            prefill={prefill}
-          />
-        )}
-        {screen === "jobs" && <JobsScreen onTailor={tailorListing} />}
-        {screen === "tracker" && <TrackerScreen openRun={openRun} />}
-        {screen === "facts" && <FactsScreen />}
-        {screen === "settings" && <SettingsScreen info={info} settings={settings} setSetting={setSetting} theme={theme} setTheme={setTheme} importResume={importResume} onInfo={setInfo} />}
+  if (error) {
+    return (
+      <div className="screen-empty" role="alert">
+        <h2>Tailor couldn't open your data</h2>
+        <p>{error}</p>
+        <button type="button" className="btn" onClick={() => location.reload()}>
+          Try again
+        </button>
       </div>
-
-      <CommandBar open={cmdOpen} onClose={() => setCmdOpen(false)} commands={commands} placeholder="Search history, switch model, or run a command" />
-    </div>
+    );
+  }
+  return (
+    <NavContext.Provider value={nav}>
+      <div className="app" data-sidebar={sidebar}>
+        {sidebar && <Sidebar route={route} go={go} />}
+        <main>
+          <button type="button" className="icon-btn sidebar-toggle" aria-label={sidebar ? "Hide the sidebar" : "Show the sidebar"} title={`${sidebar ? "Hide" : "Show"} the sidebar ${modKey}B`} onClick={toggleSidebar}>
+            <PanelLeft size={17} />
+          </button>
+          {info && route.screen === "home" && <HomeScreen />}
+          {info && route.screen === "jobs" && <JobsScreen />}
+          {info && route.screen === "applications" && <ApplicationsScreen />}
+          {info && route.screen === "about" && <AboutScreen />}
+          {info && route.screen === "settings" && <SettingsScreen theme={theme} setTheme={setTheme} />}
+          {info && route.screen === "workspace" && <WorkspaceScreen doc={route.doc} ask={route.ask} />}
+        </main>
+        <Toasts />
+      </div>
+    </NavContext.Provider>
   );
 }
