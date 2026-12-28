@@ -10,8 +10,7 @@ export default defineConfig({
   plugins: [react(), viteSingleFile()],
   base: "./",
   clearScreen: false,
-  // The mock backend reads the sample posting from the repo's tests/fixtures.
-  server: { port: 1420, strictPort: true, fs: { allow: [".."] } },
+  server: { port: 1420, strictPort: true },
   build: {
     target: "es2022",
     chunkSizeWarningLimit: 6000,

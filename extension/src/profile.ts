@@ -138,7 +138,7 @@ export interface Profile {
   /** The person's own questions and answers, tried on any field whose question matches (fill/answers.ts). */
   answers: SavedAnswer[];
   demographics: Demographics;
-  /** Facts from Tailor's facts bank, kept for reference. Autofill doesn't type them anywhere. */
+  /** Notes from Tailor's About me, kept for reference. Autofill doesn't type them anywhere. */
   facts: string[];
 }
 

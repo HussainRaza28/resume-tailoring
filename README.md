@@ -1,14 +1,17 @@
 # Tailor
 
-A desktop app for Mac and Windows that tailors a LaTeX resume to a job posting. Find an internship, tailor your resume to it, apply. Tailor scores your resume against the posting, rewrites the bullets that need it, and exports a one-page PDF in your own template.
+A desktop app for Mac and Windows for applying to jobs with a resume written in LaTeX. Bring in a job from a link, a pasted description or a screenshot, talk through your resume for it, and export the PDF. Every application keeps its own resume, its own conversation and its whole history.
 
-It doesn't invent anything. Every number, name and skill in a rewrite is checked in code against your resume and your facts bank, and a change the model makes that it can't back up needs your OK before it goes in, with the reason shown. What you ask for in a note, or type yourself, is yours and goes in as you wrote it. Only the text of your bullets, headings and skills lines ever changes. Fonts, margins and sections stay exactly as you wrote them.
+- **It already knows you.** About me holds what you'd otherwise explain in every new chat: projects, numbers, how you like to write. You can bring it over from a chat you already use with one copy and one paste.
+- **Nothing is off limits.** Ask for any change, click a line on the page to retype it, or edit the LaTeX. Margins, sections, dates and titles included.
+- **Nothing gets lost.** Every change is a version you can go back to.
+- **The boring part is done for you.** Tailor Autofill, a Chrome extension, fills application forms from your profile and remembers the answers you give.
 
 ## Install
 
-CI builds an installer for Apple Silicon Macs (`.dmg`) and one for Windows (`Tailor-Setup-<version>.exe`). Download them from the artifacts of a CI run on GitHub.
+Installers for Apple Silicon Macs (`.dmg`) and Windows (`Tailor-Setup-<version>.exe`), and the extension, are on the [releases page](https://github.com/HussainRaza28/resume-tailoring/releases).
 
-**Mac.** Open the `.dmg` and drag Tailor to Applications. The app is signed ad hoc rather than with a paid Apple developer certificate, so macOS blocks the first open. Go to System Settings, then Privacy & Security, and choose Open Anyway next to Tailor. If macOS says instead that the app is damaged, remove the download flag and open it again:
+**Mac.** Open the `.dmg` and drag Tailor to Applications. The app is signed ad hoc, without a paid Apple developer certificate, so macOS blocks the first open. Go to System Settings, then Privacy & Security, and choose Open Anyway next to Tailor. If macOS says the app is damaged, remove the download flag and open it again:
 
 ```bash
 xattr -cr /Applications/Tailor.app
@@ -16,80 +19,63 @@ xattr -cr /Applications/Tailor.app
 
 **Windows.** Run the installer. It installs for your user account, so it doesn't need an administrator. Tailor uses the WebView2 runtime that comes with Windows 10 and 11.
 
-The first PDF you compile takes a little longer: the bundled TeX engine, Tectonic, downloads the LaTeX packages it needs once and keeps them.
+The first PDF takes a little longer: the bundled TeX engine, Tectonic, downloads the LaTeX packages it needs once and keeps them.
 
 ## First run
 
-1. **Choose your base resume.** Pick your `.tex` file when Tailor asks, or later in Settings. Tailor copies it into its private data folder and never edits the original. The template should follow Jake's Resume (`\resumeItem`, `\resumeSubheading`, `\resumeProjectHeading` and a Technical Skills section).
-2. **Pick a provider** in Settings, or from the menu at the top right.
+1. **Choose your resume.** Pick the `.tex` file you use now. From Overleaf, download the source and pick the `.tex` file in it. Tailor copies it into its own folder and never touches the original. Any LaTeX resume that compiles works. The ones built like Jake's Resume (`\resumeItem`, `\resumeSubheading`, `\resumeProjectHeading`) can also have a bullet added with a click and can be exported for Autofill.
+2. **Pick a model** in Settings.
+3. **Fill in About me.** If another chat already knows you, copy the request Tailor gives you, send it there, and paste the answer back. You can also drop in a PDF or a link to your site, or write it yourself.
 
-| Provider | What you need | Cost |
+| Model | What you need | Cost |
 | --- | --- | --- |
-| Claude Code (Pro plan) | Claude Code installed and signed in on this computer | Counts toward your Claude plan |
-| Claude API | An Anthropic API key | Per token; shown at the bottom of each run |
+| Claude Code | Claude Code installed and signed in on this computer | Counts toward your Claude plan |
+| ChatGPT (Codex) | Codex installed and signed in on this computer | Counts toward your ChatGPT plan |
+| Claude API | An Anthropic API key | Per message; the month's total is in Settings |
 | Gemini | A Gemini API key | Free tier |
 | Ollama | Ollama running with a model pulled | Free, and nothing leaves your computer |
-| Offline demo | Nothing | Free; placeholder output for trying the app |
-
-## API keys
-
-Add keys in Settings under API keys. They're stored in the macOS Keychain or the Windows Credential Manager, never in a file, and the app only ever shows the first and last few characters. You can get an Anthropic key from the Claude Console and a Gemini key from Google AI Studio.
-
-## The Claude Code provider
-
-"Claude Code (Pro plan)" runs each step through the `claude` command on your computer, so it uses your Claude subscription instead of API credits. To use it:
-
-1. Install Claude Code.
-2. Sign in once in a terminal:
-
-```bash
-claude auth login
-```
-
-3. In Tailor's Settings, choose Claude Code. Settings shows whether `claude` was found, where, and whether it's signed in.
-
-An app opened from the Start menu or Finder doesn't get your terminal's `PATH`, so Tailor also looks in `~/.local/bin` (`%USERPROFILE%\.local\bin` on Windows), npm's global folder and Homebrew's. If it still says Not installed, press **Choose path…** next to the status and pick the `claude` command. The same goes for `codex`.
-
-Tailor removes `ANTHROPIC_API_KEY` and `ANTHROPIC_AUTH_TOKEN` when it starts `claude`, so a key in your environment can't switch it to API billing. This provider is meant for personal use with your own subscription.
-
-## The ChatGPT (Codex) provider
-
-"ChatGPT (Codex)" runs each step through OpenAI's `codex` command on your computer, so it uses your ChatGPT plan instead of API credits. To use it:
-
-1. Install Codex (it needs Node.js):
-
-```bash
-npm install -g @openai/codex
-```
-
-2. Sign in once in a terminal, choosing "Sign in with ChatGPT":
-
-```bash
-codex login
-```
-
-3. In Tailor's Settings, choose ChatGPT (Codex). Settings shows whether `codex` was found and whether it's signed in with ChatGPT. Leave the model empty to use Codex's default, or type one your plan offers.
-
-Tailor removes `OPENAI_API_KEY` and `CODEX_API_KEY` when it starts `codex`, so a key in your environment can't switch it to API billing. If Codex itself was signed in with an API key, Settings says so. Codex runs read-only in an empty folder, so it can't change files on your computer. Like the Claude Code provider, this is meant for personal use with your own plan.
+| Offline demo | Nothing | Free; canned answers for trying the app |
 
 ## Using it
 
-1. **Paste a posting** and press Tailor (Cmd+Enter on a Mac, Ctrl+Enter on Windows). The company is filled in for you, and you can change it.
-2. **Score.** Your base resume's ATS score out of 100 and the top three red flags. Add anything the resume is missing in "Anything to add?" (it's saved to your facts bank, and Undo takes it out again), then press Rewrite. The box also takes requests, which the app carries out itself: "add C++" (or "add Rust and Flask") puts each skill on the skills line it belongs on, Languages, Frameworks & Libraries or Tools; "change graduation date to May 2027", "change GPA to 3.4", "add Compilers to coursework" or "add Docker to the TrailMap stack" changes exactly that line, even a date or a GPA; "add a bullet to Amazon: ..." adds a bullet to that role. A request is never blocked: your note is the source. A note that could mean more than one line, such as "fix my dates", changes nothing and asks which line.
-3. **Rewrite.** The model works through the score's advice, then your notes, then the obvious improvements it finds itself (weak verbs, repetition, keywords you can back up). It can change any bullet, the coursework line, skills lines, a project's tech stack and an honor's wording. Dates, GPA, school, degree, employer, job titles, locations and an honor's name and numbers are protected: the model may not change them on its own, and if it tries, the change needs your OK. A note or your own edit can change them. A change you asked for says "Added because you asked" or "Changed because you asked" with your note, starts accepted, and has Undo. Every card has Edit, and "Edit any line" lists every line of the resume, dates and titles included, to change any of them by hand; your edit starts accepted, and Keep original undoes it. Above the changes, every advice item and note shows Applied, Needs your OK, Couldn't act or Which line?, with the reason. Accept with → or keep the original with ←. A rewrite the model wrote with a number, name or skill your resume and facts don't back up says "Needs your OK" and why; Accept still works, and accepting it is your OK. Style findings, or a tool or number the rewrite dropped, show as a warning and you can still accept it. When nothing changed, Tailor says why: the model returned every line as it was (after a second try with the advice and your notes as a checklist), or rewrites need your OK and why. "No changes needed" only appears when the score gave no advice and you added no notes. A failed or stalled call shows the error with Try again.
-4. **Done.** The score before and after, scored together so the difference is your changes, keyword coverage, and Export PDF. The PDF is named after you and the company, such as `Jordan_Sample_Resume_Larkspur_Freight.pdf`. An earlier file with that name is never replaced: the new one is saved as `_v2`, `_v3` and so on. A result longer than one page isn't exported; Tailor suggests which bullets to trim instead.
+**Start from anything.** On Home, paste a link, a whole job description, or a screenshot of a story or a post, then press Tailor my resume. Save for later keeps the job without starting on it, and takes several links at once. Links copied out of Instagram and TikTok are unwrapped to the real posting. When a site doesn't let other programs read its page, Tailor keeps the job and asks you to paste the description.
 
-Every step shows the company, the role and a link back to the posting.
+**Talk about it.** The chat is on the left and your resume's page is on the right. It starts from your About me notes, your main resume and the posting, so "what would a recruiter here skip?" gets an answer about you. Ask for edits, opinions, a cover letter, an answer to an application question or a follow-up message. When the resume changes, the reply lists each line that changed. If an edit doesn't compile or pushes the page over, the model is told and fixes it before you see it. A document that doesn't compile is never saved over one that does by the chat.
 
-**Jobs** lists open internships from the [Simplify](https://github.com/SimplifyJobs/Summer2027-Internships), [vanshb03](https://github.com/vanshb03/Summer2027-Internships) and [SpeedyApply](https://github.com/speedyapply/2027-SWE-College-Jobs) lists on GitHub, newest first, with a posting that's on more than one list shown once. Search, or filter by company, role, location and date posted. Typing "United States" (or US, USA) in Location matches every US listing, whatever city it names. Roles only open to Master's or PhD students are hidden unless you tick "Show PhD and Master's roles". Each role links to its posting. Listings that appeared since your last visit say New. The list refreshes when you open it if it's more than an hour old, and the last copy is kept so it works offline. "Tailor" reads the posting from its link and starts a run; when a site (Workday, for example) won't show the posting to the app, you get the company and role filled in and a button to open the posting so you can paste it. "Mark applied" adds it to your applications with the link.
+**Change anything yourself.** Click a line on the page to retype it, or open Source and edit the LaTeX. If LaTeX refuses something you typed, Tailor keeps your text and shows what LaTeX said and on which line.
 
-The preview on the right updates as you decide. Cmd+K or Ctrl+K opens the command bar to search history and switch screens. The sidebar has your history, an application tracker and the facts bank. In the facts bank you can drop a PDF, Word, text or Markdown file, or paste a link to your site, and Tailor suggests facts from it; nothing is saved until you accept it.
+**Check before you send.** Tailor doesn't stop you or ask for permission. When an edit adds a number or a skill that isn't in your resume, your notes or the conversation, it's listed under "Check before you send it", since a model can make things up.
+
+**Go back.** Undo and Redo work across the chat, the page and the source. History lists every version with what it changed, and brings any of them back.
+
+**Export.** Save PDF names the file after you and the company, such as `Jordan_Sample_Resume_Larkspur_Freight.pdf`. It never replaces a file: the next one is saved as `_v2`. "Keep it to one page" in Settings makes the chat trim its own edits until they fit; you can still ask for two pages.
+
+**Job** has the posting, your notes, a follow-up date, and the skills the posting asks for: which are on this resume, which you have but left off, and which aren't anywhere yet. Those are counted in code, so the same posting always gives the same list.
+
+### Work from your own chat
+
+If you'd rather stay in the chat you already have, there are two ways:
+
+- **Connect the Claude desktop app.** Press Connect in Settings, restart the Claude app, and ask a chat there to use Tailor. It can read your resumes, postings and notes, edit, undo, export the PDF and update an application's status. The Tailor window shows each change as it's made, with the same history.
+- **Copy for another chat.** In any resume's More menu. It copies the posting, the resume and what to send back as one message, for any chat. Paste the LaTeX it gives you into Source.
+
+### Jobs
+
+Jobs brings these public lists together, newest first, with a posting that's on more than one list shown once:
+
+- [zero2sudo-jobs](https://github.com/officialjackliu/zero2sudo-jobs): the roles @zero2sudo posts in Instagram stories, kept by someone who follows them. Stories are gone after a day; this list isn't.
+- [A live feed](https://github.com/zshah101/Automated-List-Of-Summer-2027-and-Fall-2026-Tech-Internships) rebuilt through the day from companies' own career pages, with pay, skills and visa sponsorship where the posting says so.
+- [Simplify](https://github.com/SimplifyJobs/Summer2027-Internships), [vanshb03](https://github.com/vanshb03/Summer2027-Internships) and [SpeedyApply](https://github.com/speedyapply/2027-SWE-College-Jobs) for internships, and [Simplify's new grad list](https://github.com/SimplifyJobs/New-Grad-Positions) for full-time roles.
+
+Search by company, role, place or skill, and filter by type, date and list. Typing "United States" matches every US listing, whatever city it names. Roles only open to Master's or PhD students are hidden until you ask for them. A dot marks what's new since your last visit. The last copy is kept, so the list opens offline.
+
+**Applications** is the tracker: status, dates, follow-ups and links, with each application's resume one click away.
 
 ## Tailor Autofill (Chrome extension)
 
-Tailor Autofill fills job applications on Workday, Greenhouse, Lever, Ashby and SAP SuccessFactors from a profile you keep in Chrome, and matches fields by their labels on other sites. It lives in `extension/`.
+Tailor Autofill fills job applications from a profile you keep in Chrome. The button shows up on 47 job sites, among them Workday, Greenhouse, Lever, Ashby, SAP SuccessFactors, iCIMS, SmartRecruiters, Workable, Taleo, Oracle, BambooHR, Rippling, Jobvite and Wellfound. On any other site, press Autofill this page in the toolbar popup, or turn on "Show the Autofill button on any website" on the profile page. Workday, Greenhouse, Lever, Ashby and SuccessFactors have rules of their own; the rest are filled by reading each field's label. It lives in `extension/`.
 
-**Install it with Load unpacked.** Either download the built extension from the latest CI run (the `Tailor-Autofill-extension` artifact) and unzip it, or build it yourself:
+**Install it with Load unpacked.** Download `Tailor-Autofill-extension-<version>.zip` from the [releases page](https://github.com/HussainRaza28/resume-tailoring/releases) and unzip it, or build it yourself:
 
 ```bash
 cd extension
@@ -110,24 +96,39 @@ Then, in Chrome:
 3. Click **Load unpacked** and choose the unzipped folder, or `extension/dist` if you built it.
 4. Pin Tailor Autofill from the puzzle-piece menu so its button stays in the toolbar.
 
-After an update, build again (or unzip the new artifact over the old folder) and click the reload arrow on the extension's card in `chrome://extensions`.
+### Updating it
 
-**Set up your profile once.** Click the toolbar button, then Edit profile. Fill in your details, choose your resume PDF, and save. The top of the page follows Workday's My Information page:
+Unzip the new version anywhere, press **Load unpacked** and choose it. Your profile is still there, whatever folder it's in.
 
-- **Legal name:** first, middle and last. Under it, **Preferred name**: tick "I have a preferred name" to show the preferred first and last name fields.
-- **Contact:** email, phone device type (Mobile by default), country phone code, phone number and extension.
-- **Address:** country, address lines 1 and 2, city, state, postal code and county.
+**Coming from version 1.0,** you have to move your profile once, because Chrome treats 1.0 as a different extension. Leave 1.0 installed until you're done:
 
-Below that are your roles (title, company, location, dates and bullets), schools (with "I'm currently enrolled here", which makes the end date your expected graduation), skills, languages and links. Then:
+1. Load the new version. On its profile page, open "Coming from version 1.0?" and press **Copy the line**.
+2. Open the old version's profile page (its Options), press F12 and choose Console. Paste the line and press Enter. Chrome may ask you to type `allow pasting` first. It saves a file with everything the old version holds, resume included.
+3. On the new version's profile page, press **Open a file**, choose that file, and press Use this backup.
+4. Check that your details are there, then remove the old version.
 
-- **Work authorization:** authorized to work in the country, sponsorship needed now, sponsorship needed in the future, U.S. citizen, and security clearance (None by default).
-- **Common questions:** how you heard about the job (Job board), previously worked for this company (No), 18 or older (Yes), willing to relocate, and the dates you're available from and until.
+### Your profile
 
-The demographic questions all default to "Decline to answer". A profile saved by an older version keeps its answers: its one sponsorship answer fills both "now" and "in the future", and a start date such as "May 2027" becomes May 1, 2027.
+Click the toolbar button, then Profile. Everything saves as you type. There's room for:
 
-**Or import it from Tailor.** In the app, open Settings and press **Export for Autofill** under Base resume. It saves a `.json` profile built from your base resume: contact links, every role and school with dates and bullets, your skills, and your facts bank. In the extension's profile page press **Import from Tailor**, pick that file, check the list of changes, and press Apply. Your address, answers and self-identification stay as they were, and everything stays editable.
+- your resume PDF, legal and preferred name, pronouns, contact details and address
+- every role and school, skills, languages and links
+- work authorization, sponsorship now and later, citizenship and clearance
+- common questions: how you heard about the job, 18 or older, relocating, working on site, pay, years of experience, class year, highest education, notice period, start and end dates, and more
+- **your own questions:** any question a form has asked you, with your answer. Autofill uses an answer wherever a question is worded about the same.
+- self-identification, which is "Decline to answer" until you choose something else
 
-**Fill an application.** On Workday, Greenhouse, Lever, Ashby and SuccessFactors an Autofill button appears in the bottom corner of the page. On any other site, use Autofill this page in the toolbar popup. Each press fills the page that's showing; on Workday, press it again on each page after Save and Continue:
+**It learns.** After an Autofill, what you type or pick in the boxes it left is added to your own questions, and a short note on the page says so. On a page you filled in yourself, "Save my answers from this page" in the popup does the same. Passwords, ID numbers, bank details, birth dates, signatures and consent boxes are never saved. You can turn this off.
+
+**Versions.** Every change is kept. Versions, near the end of the page, lists what each one changed, with "Go back to this" next to it.
+
+**Backup.** Chrome erases an extension's data when the extension is removed, so Tailor Autofill also keeps a file in your Downloads, in the folder `Tailor Autofill`, and updates it after you change something. Open a file brings it back in any browser. You can turn the file off or save one by hand.
+
+**Or fill it from Tailor.** In the app, open Settings and press Export for Autofill. It saves a file made from your main resume and your notes. On the profile page press Open a file, check the changes, and add them. Your address and answers stay as they were.
+
+### Filling an application
+
+An Autofill button appears in the bottom corner when an application is on the page. Each press fills the page that's showing; on Workday, press it again on each page after Save and Continue:
 
 - **My Information:** legal name with middle name, address with line 2 and county, email, phone with its type, country code and extension, how you heard, and whether you've worked there before. State and Phone Device Type are picked from Workday's lists; your phone type is matched to whatever the company calls it ("Mobile" finds "Home Cellular" or "Cell"). "I have a preferred name" is ticked, and the preferred name filled, only when your profile has a preferred name; otherwise the box is left as it is. Fields you have no answer for, such as a middle name or a second address line, are skipped rather than outlined.
 - **My Experience:** presses Add until there's an entry for each role, school, language and website, then fills every field, with a role's bullets as its description, one line each starting with "• ". Dates are typed into Workday's month and year boxes with real key presses. School or University and Field of Study are picked from Workday's lists and show as chosen items; the closest match wins ("Computer Science" over "Computer Science and Engineering"), and if nothing matches the typed text is cleared and the field is left for you. Skills are matched by name only: Workday's "Python (Programming Language)" or "R Programming" is your Python or R, but C never picks C# or C++, Django never "Django Admin" and SQL never "Interactive SQL". Degree is picked from its list ("B.S." finds "Bachelors"). If Workday already read your resume into entries, it fills their blanks instead of adding copies. Links get https:// when they don't have it, and the resume and LinkedIn are added too. Works on any company's Workday site (`*.myworkdayjobs.com`).
@@ -140,28 +141,70 @@ On SuccessFactors career sites (such as `<company>.jobs.hr.cloud.sap`), Autofill
 
 Autofill:
 
-- never submits, and never presses Next, Save and Continue or Review; on Workday the only button it presses is Add
-- leaves open questions such as "Why do you want to work here?" blank
-- never ticks a consent or terms box, and never changes a field you've already filled
-- reads every value back after setting it, sets it once more if the page dropped it, and pauses briefly between fields so a page that redraws itself keeps what was filled
-- on Workday, checks each section after filling it for error messages, invalid fields, dates Workday didn't take and lists with nothing chosen; each such field is filled once more, then reported as "Filled but not accepted"
-- shows "Filled 14 fields, 3 left for you" and outlines what's left until you answer it. Details in that box lists each field by its label under Filled, Skipped (nothing to put there, such as a current role's end date), Didn't stick (the page wouldn't keep the value), Filled but not accepted (the field shows a value but the page still flags it, as Workday does with a date it didn't take) and Left for you. Values are never listed. The same list is in the browser console as "Tailor Autofill: …".
+- never submits, and never presses Next, Save and Continue or Review; on Workday and SuccessFactors the only button it presses is Add
+- leaves open questions such as "Why do you want to work here?" blank, unless you've saved an answer to that very question
+- never ticks a consent or terms box, leaves "I certify" questions to you, and never changes a field you've already filled
+- reads every value back after setting it, and sets it once more if the page dropped it
+- on Workday, checks each section after filling it for error messages, dates Workday didn't take and lists with nothing chosen; each such field is filled once more, then reported as "Filled but not accepted"
+- shows "Filled 14 fields, 3 left for you" and outlines what's left until you answer it. Details lists each field by its label: from your saved answers, filled, skipped, didn't stick, filled but not accepted, and left for you.
 
-**Real keystrokes on Workday.** Workday's date boxes, search lists and dropdowns ignore typing that a script fakes, so on Workday Autofill types and clicks through Chrome's debugger API, exactly as your own keyboard and mouse would. That's the "debugger" permission Chrome asks for when you install it. While a page is being filled, Chrome shows a bar at the top: "Tailor Autofill started debugging this browser". It goes away by itself when the fill ends; don't press Cancel on it during a fill, or the rest of the page is filled the old way. The debugger is attached to that one tab only, for that one fill, and only sends keystrokes and clicks. You can turn it off in the options ("Type with real keystrokes on Workday").
+**Real keystrokes on Workday.** Workday's date boxes, search lists and dropdowns ignore typing that a script fakes, so on Workday Autofill types and clicks through Chrome's debugger API, exactly as your own keyboard and mouse would. That's the "debugger" permission Chrome asks for when you install it. While a page is being filled, Chrome shows a bar at the top: "Tailor Autofill started debugging this browser". It goes away by itself when the fill ends; don't press Cancel on it during a fill, or the rest of the page is filled the old way. The debugger is attached to that one tab only, for that one fill, and only sends keystrokes and clicks. You can turn it off under Settings on the profile page ("Type with real keystrokes on Workday").
 
-**Debug mode.** If Workday still doesn't take a field, turn on Debug mode in the options and press Autofill again (don't submit). Autofill then copies a report of every field it touched: its label, what kind of field it took it for, whether it typed for real, the value it set and what the page shows afterwards, any error under it, whether the page replaced the field while it was being filled. Values are left out, only their lengths, unless you also tick "Include values". The popup has "Copy last debug report", and "Copy page state", which records every field on the page without filling anything: fill a fresh copy of the same page by hand, or with another tool, copy its state, and the two reports show what's different.
+**Reports.** If a form still doesn't fill right, tick "Copy a report after each Autofill" under Settings on the profile page and press Autofill again (don't submit). Autofill then copies a report of every field it touched: its label, what kind of field it took it for, whether it typed for real, the value it set and what the page shows afterwards, any error under it, whether the page replaced the field while it was being filled. Values are left out, only their lengths, unless you also ask for them. The popup then has "Copy last report", and "Copy page state", which records every field on the page without filling anything: fill a fresh copy of the same page by hand, or with another tool, copy its state, and the two reports show what's different.
 
-**How it's tested.** Besides tests on saved Workday pages, the extension is loaded into Chromium and run on a stand-in Workday form (`extension/live/`) that behaves like Workday's: it keeps its own state and checks it on Next, its date boxes, lists and dropdowns only take real input, and it redraws parts of the form after answers. There, setting values directly or with dispatched events doesn't get past Next, and real typing does. The stand-in is a model, so a real application is the final test; Debug mode is for that.
+**How it's tested.** Besides tests on saved Workday pages, the extension is loaded into Chromium and run on a stand-in Workday form (`extension/live/`) that behaves like Workday's: it keeps its own state and checks it on Next, its date boxes, lists and dropdowns only take real input, and it redraws parts of the form after answers. There, setting values directly or with dispatched events doesn't get past Next, and real typing does. The stand-in is a model, so a real application is the final test; the report is for that.
 
-Your profile and resume stay in Chrome's storage on your computer. The extension makes no network calls and has no tracking. It only runs in a page when you're on one of the job sites above or press Autofill in the popup.
+Your profile stays in Chrome's storage and your Downloads folder, on your computer. The extension makes no network calls and has no tracking. It runs on the job sites above, on a page where you press Autofill in the popup, and on other sites only if you turn that on.
 
 ## Privacy
 
-- Your resume, postings, outputs, facts bank and history stay in a private folder on your computer. You can see where it is, or move it, in Settings under Data.
-- A run sends your resume and the posting to the provider you chose, and only that provider. Ollama and the offline demo send nothing anywhere.
+- Your resumes, postings, conversations and notes stay in a private folder on your computer. Settings shows where, and can move it.
+- A message goes to the model you chose, with your notes, resume and the posting, and to nobody else. Ollama and the offline demo send nothing anywhere.
 - API keys live in the system keychain.
-- The Jobs screen downloads the three public listing files from GitHub. Nothing about you is sent.
-- The app has no account, no analytics and no server of its own. The Autofill extension sends nothing anywhere either.
+- Jobs downloads public files from GitHub, and opening a link reads that page. Nothing about you is sent.
+- Connecting the Claude desktop app lets chats there read and edit what Tailor holds, until you disconnect it.
+- The app has no account, no analytics and no server of its own.
+
+## API keys
+
+Add keys in Settings under Model, after choosing Claude API or Gemini. They're stored in the macOS Keychain or the Windows Credential Manager, never in a file, and the app only ever shows the first and last few characters. You can get an Anthropic key from the Claude Console and a Gemini key from Google AI Studio.
+
+## The Claude Code provider
+
+"Claude Code (Pro plan)" runs each message through the `claude` command on your computer, so it uses your Claude subscription instead of API credits. To use it:
+
+1. Install Claude Code.
+2. Sign in once in a terminal:
+
+```bash
+claude auth login
+```
+
+3. In Tailor's Settings, choose Claude Code under Model. Settings shows whether `claude` was found, where, and whether it's signed in.
+
+An app opened from the Start menu or Finder doesn't get your terminal's `PATH`, so Tailor also looks in `~/.local/bin` (`%USERPROFILE%\.local\bin` on Windows), npm's global folder and Homebrew's. If it still says Not installed, press **Choose it** next to the status and pick the `claude` command. The same goes for `codex`.
+
+Tailor removes `ANTHROPIC_API_KEY` and `ANTHROPIC_AUTH_TOKEN` when it starts `claude`, so a key in your environment can't switch it to API billing. This provider is meant for personal use with your own subscription.
+
+## The ChatGPT (Codex) provider
+
+"ChatGPT (Codex)" runs each message through OpenAI's `codex` command on your computer, so it uses your ChatGPT plan instead of API credits. To use it:
+
+1. Install Codex (it needs Node.js):
+
+```bash
+npm install -g @openai/codex
+```
+
+2. Sign in once in a terminal, choosing "Sign in with ChatGPT":
+
+```bash
+codex login
+```
+
+3. In Tailor's Settings, choose ChatGPT (Codex) under Model. Settings shows whether `codex` was found and whether it's signed in with ChatGPT. Leave the model empty to use Codex's default, or type one your plan offers.
+
+Tailor removes `OPENAI_API_KEY` and `CODEX_API_KEY` when it starts `codex`, so a key in your environment can't switch it to API billing. If Codex itself was signed in with an API key, Settings says so. Codex runs read-only in an empty folder, so it can't change files on your computer. Like the Claude Code provider, this is meant for personal use with your own plan.
 
 ## Development
 

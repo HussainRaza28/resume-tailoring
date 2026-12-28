@@ -91,7 +91,7 @@ def test_coverage_counts_only_real_skills():
     assert rust.addable
     assert rust.evidence == "f1"
     aws = next(s for s in c.skills if s.skill == "AWS")
-    assert not aws.have and not aws.addable, "AWS is in neither the base resume nor the facts bank"
+    assert not aws.have and not aws.addable, "AWS is in neither the resume nor the notes"
     assert c.preferred_pct() is None
 
 
