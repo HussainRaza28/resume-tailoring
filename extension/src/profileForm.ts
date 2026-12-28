@@ -1,7 +1,7 @@
 /**
  * The profile page's form: the plain fields, drawn into sections, and editors
- * for the lists (work, education, languages) where entries can be added,
- * edited, moved and removed. The form is the page's state: readForm reads the
+ * for the lists (work, education, languages, the person's own questions) where
+ * entries can be added, edited, moved and removed. The form is the page's state: readForm reads the
  * whole profile back out of it.
  *
  * Kept apart from the storage code so the tests can build the form, change it
@@ -14,6 +14,7 @@ import {
   type Language,
   type Profile,
   type Questions,
+  type SavedAnswer,
   type WorkEntry,
   emptyEducation,
   emptyWork,
@@ -33,34 +34,39 @@ type Field = (
   | { key: ListKey; label: string; type: "list"; placeholder?: string }
   | { key: keyof Questions; label: string; type: "question"; options?: string[]; placeholder?: string; input?: "date" }
   | { key: keyof Demographics; label: string; type: "demographic"; options: string[] }
-  | { key: string; label: string; type: "heading" }
-) & { shownWith?: BoolKey };
+) & { shownWith?: BoolKey; /** Its name in the version history, when the label is too long for one. */ short?: string };
 
-type Section =
-  | { title: string; note?: string; fields: Field[] }
-  | { title: string; note?: string; list: "work" | "education" | "languages" };
+type Kind = "work" | "education" | "languages" | "answers";
+
+/** ``id`` is where the page's side list links to. */
+type Section = { id: string; title: string; note?: string } & ({ fields: Field[] } | { list: Kind });
 
 const YES_NO = ["", "Yes", "No"];
 export const LEVELS = ["Native", "Fluent", "Advanced", "Intermediate", "Beginner"];
+
+export const STANDINGS = ["", "Freshman", "Sophomore", "Junior", "Senior", "Graduate student"];
+export const EDUCATION_LEVELS = ["", "High school", "Some college", "Associate's degree", "Bachelor's degree", "Master's degree", "Doctorate"];
 
 export const PHONE_TYPES = ["Mobile", "Home", "Work"];
 export const CLEARANCES = ["None", "Public Trust", "Confidential", "Secret", "Top Secret", "Top Secret/SCI"];
 
 export const SECTIONS: Section[] = [
   {
-    title: "Legal name",
-    note: "As on your ID. Workday's My Information page asks for these first.",
+    id: "name",
+    title: "Name",
+    note: "Your legal name, as on your ID.",
     fields: [
       { key: "firstName", label: "First name" },
       { key: "middleName", label: "Middle name" },
       { key: "lastName", label: "Last name" },
-      { key: "preferred", label: "Preferred name", type: "heading" },
       { key: "hasPreferredName", label: "I have a preferred name", type: "check" },
       { key: "preferredFirstName", label: "Preferred first name", shownWith: "hasPreferredName" },
       { key: "preferredLastName", label: "Preferred last name", shownWith: "hasPreferredName" },
+      { key: "pronouns", label: "Pronouns" },
     ],
   },
   {
+    id: "contact",
     title: "Contact",
     fields: [
       { key: "email", label: "Email", type: "email", wide: true },
@@ -71,6 +77,7 @@ export const SECTIONS: Section[] = [
     ],
   },
   {
+    id: "address",
     title: "Address",
     fields: [
       { key: "country", label: "Country", wide: true },
@@ -82,25 +89,22 @@ export const SECTIONS: Section[] = [
       { key: "county", label: "County" },
     ],
   },
-  { title: "Work experience", note: "Most recent first. Workday gets one entry per role, with the bullets as the description.", list: "work" },
-  { title: "Education", note: "Most recent first. The first school answers questions that ask about one.", list: "education" },
+  { id: "work", title: "Work experience", note: "Most recent first.", list: "work" },
+  { id: "education", title: "Education", note: "Most recent first. The first school answers questions that ask about one.", list: "education" },
   {
+    id: "skills",
     title: "Skills and links",
     fields: [
-      { key: "skills", label: "Skills, one per line or separated by commas", type: "list", placeholder: "Python\nPostgreSQL\nDocker" },
+      { key: "skills", label: "Skills, one per line or separated by commas", short: "Skills", type: "list", placeholder: "Python\nPostgreSQL\nDocker" },
       { key: "linkedin", label: "LinkedIn", type: "url" },
       { key: "github", label: "GitHub", type: "url" },
       { key: "portfolio", label: "Portfolio or website", type: "url" },
-      { key: "websites", label: "Other links, one per line", type: "list", placeholder: "https://…" },
+      { key: "websites", label: "Other links, one per line", short: "Other links", type: "list", placeholder: "https://…" },
     ],
   },
-  { title: "Languages", list: "languages" },
+  { id: "languages", title: "Languages", list: "languages" },
   {
-    title: "Facts from Tailor",
-    note: "Kept for reference when you answer questions yourself. Autofill doesn't type these anywhere.",
-    fields: [{ key: "facts", label: "One fact per line", type: "list" }],
-  },
-  {
+    id: "authorization",
     title: "Work authorization",
     fields: [
       { key: "workAuthorized", label: "Authorized to work in the country?", type: "select", options: YES_NO },
@@ -111,20 +115,46 @@ export const SECTIONS: Section[] = [
     ],
   },
   {
+    id: "questions",
     title: "Common questions",
+    note: "Leave one empty and Autofill leaves it for you.",
     fields: [
       { key: "heardFrom", label: "How did you hear about us?", type: "question", placeholder: "Job board" },
       { key: "workedHereBefore", label: "Previously worked for this company?", type: "question", options: ["No", "Yes"] },
       { key: "over18", label: "18 or older?", type: "question", options: ["Yes", "No"] },
       { key: "willingToRelocate", label: "Willing to relocate?", type: "question", options: YES_NO },
+      { key: "onsite", label: "Able to work on site?", type: "question", options: YES_NO },
+      { key: "salary", label: "Pay you're looking for", type: "question", placeholder: "e.g. $35 an hour" },
+      { key: "yearsExperience", label: "Years of experience", type: "question", placeholder: "e.g. 1" },
+      { key: "classStanding", label: "Year in school", type: "question", options: STANDINGS },
+      { key: "highestEducation", label: "Highest education finished", type: "question", options: EDUCATION_LEVELS },
+      { key: "noticePeriod", label: "Notice period", type: "question", placeholder: "e.g. 2 weeks" },
+      { key: "driversLicense", label: "Driver's license?", type: "question", options: YES_NO },
+      { key: "relatives", label: "Related to anyone at the company?", type: "question", options: YES_NO },
+      { key: "nonCompete", label: "Under a non-compete agreement?", type: "question", options: YES_NO },
       { key: "availableFrom", label: "Available from", type: "question", input: "date" },
       { key: "availableUntil", label: "Available until", type: "question", input: "date" },
     ],
   },
   {
-    title: "Voluntary self-identification",
+    id: "answers",
+    title: "Your own questions",
+    note: "Anything else forms ask you. Autofill uses an answer wherever a question is worded about the same, and adds the ones you answer yourself after an Autofill.",
+    list: "answers",
+  },
+  {
+    id: "identity",
+    title: "Self-identification",
+    note: "Always optional on an application. Autofill declines unless you choose something else here.",
     fields: [
       { key: "gender", label: "Gender", type: "demographic", options: [DECLINE, "Female", "Male", "Non-binary"] },
+      { key: "transgender", label: "Transgender?", type: "demographic", options: [DECLINE, "Yes", "No"] },
+      {
+        key: "orientation",
+        label: "Sexual orientation",
+        type: "demographic",
+        options: [DECLINE, "Heterosexual", "Gay", "Lesbian", "Bisexual", "Asexual", "Pansexual", "Queer"],
+      },
       { key: "hispanicLatino", label: "Hispanic or Latino?", type: "demographic", options: [DECLINE, "Yes", "No"] },
       {
         key: "race",
@@ -144,6 +174,12 @@ export const SECTIONS: Section[] = [
       { key: "disability", label: "Disability", type: "demographic", options: [DECLINE, "No, I do not have a disability", "Yes, I have a disability"] },
     ],
   },
+  {
+    id: "notes",
+    title: "Notes from Tailor",
+    note: "For looking things up when you answer a question yourself. Autofill doesn't type these anywhere.",
+    fields: [{ key: "facts", label: "One per line", short: "Notes from Tailor", type: "list" }],
+  },
 ];
 
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, props: Partial<HTMLElementTagNameMap[K]> = {}, ...children: (Node | string)[]): HTMLElementTagNameMap[K] {
@@ -152,8 +188,10 @@ function el<K extends keyof HTMLElementTagNameMap>(tag: K, props: Partial<HTMLEl
   return node;
 }
 
-function select(options: string[], value: string, blank = "Not set"): HTMLSelectElement {
+function select(known: string[], value: string, blank = "Not set"): HTMLSelectElement {
   const s = el("select");
+  // A value from elsewhere (an import, an older version) stays a choice, or saving the form would lose it.
+  const options = value && !known.includes(value) ? [...known, value] : known;
   for (const option of options) s.append(el("option", { value: option, textContent: option || blank }));
   s.value = options.includes(value) ? value : options[0];
   return s;
@@ -186,8 +224,6 @@ function plainControl(field: Field, p: Profile): HTMLElement {
     }
     case "check":
       return el("input", { type: "checkbox", checked: p[field.key] });
-    case "heading":
-      return el("span");
     case "list":
       return el("textarea", { value: p[field.key].join("\n"), placeholder: field.placeholder ?? "", rows: 4 });
     default:
@@ -197,9 +233,7 @@ function plainControl(field: Field, p: Profile): HTMLElement {
 
 // ── list editors ────────────────────────────────────────────
 
-type Kind = "work" | "education" | "languages";
-
-const ADD_LABEL: Record<Kind, string> = { work: "Add a role", education: "Add a school", languages: "Add a language" };
+const ADD_LABEL: Record<Kind, string> = { work: "Add a role", education: "Add a school", languages: "Add a language", answers: "Add a question" };
 
 function headTitle(kind: Kind, entry: HTMLElement): string {
   const v = (name: string) => (entry.querySelector<HTMLInputElement>(`[data-field='${name}']`)?.value ?? "").trim();
@@ -208,31 +242,48 @@ function headTitle(kind: Kind, entry: HTMLElement): string {
   return v("language") || "New language";
 }
 
+/** Tell the page something changed that no input fired for: an entry moved or removed. */
+const changed = (node: Element) => node.dispatchEvent(new Event("change", { bubbles: true }));
+
+function removeButton(entry: HTMLElement): HTMLButtonElement {
+  const button = el("button", { type: "button", className: "icon", textContent: "×", title: "Remove" });
+  button.setAttribute("aria-label", "Remove");
+  button.addEventListener("click", () => {
+    const list = entry.parentElement;
+    entry.remove();
+    if (list) changed(list);
+  });
+  return button;
+}
+
 function entryShell(kind: Kind): { entry: HTMLDivElement; title: HTMLElement } {
   const entry = el("div", { className: "entry" });
   entry.dataset.kind = kind;
   const title = el("strong");
   const up = el("button", { type: "button", className: "icon", textContent: "↑", title: "Move up" });
   const down = el("button", { type: "button", className: "icon", textContent: "↓", title: "Move down" });
-  const remove = el("button", { type: "button", className: "icon danger", textContent: "×", title: "Remove" });
+  const remove = removeButton(entry);
   up.setAttribute("aria-label", "Move up");
   down.setAttribute("aria-label", "Move down");
-  remove.setAttribute("aria-label", "Remove");
   up.addEventListener("click", () => {
     const prev = entry.previousElementSibling;
-    if (prev?.classList.contains("entry")) prev.before(entry);
+    if (!prev?.classList.contains("entry")) return;
+    prev.before(entry);
+    changed(entry);
   });
   down.addEventListener("click", () => {
     const next = entry.nextElementSibling;
-    if (next?.classList.contains("entry")) next.after(entry);
+    if (!next?.classList.contains("entry")) return;
+    next.after(entry);
+    changed(entry);
   });
-  remove.addEventListener("click", () => entry.remove());
   entry.append(el("div", { className: "entry-head" }, title, up, down, remove));
   return { entry, title };
 }
 
 function input(name: string, value: string, type = "text", placeholder = ""): HTMLInputElement {
-  const i = el("input", { type, value, placeholder });
+  // A month box can't hold a year alone, which is all some resumes give.
+  const i = el("input", { type: type === "month" && value && !/^\d{4}-\d{2}$/.test(value) ? "text" : type, value, placeholder });
   i.dataset.field = name;
   return i;
 }
@@ -300,17 +351,29 @@ function languageEntry(l: Language): HTMLDivElement {
   return entry;
 }
 
+function answerEntry(a: SavedAnswer): HTMLDivElement {
+  const entry = el("div", { className: "entry answer" });
+  entry.dataset.kind = "answers";
+  const answer = el("textarea", { value: a.answer, rows: 1 });
+  answer.dataset.field = "answer";
+  entry.append(labelled("When a form asks", input("question", a.question, "text", "e.g. How many hours a week can you work?")), labelled("Answer", answer), removeButton(entry));
+  return entry;
+}
+
 function listEditor(kind: Kind, p: Profile): HTMLElement {
   const list = el("div", { className: "entries" });
   list.dataset.list = kind;
-  const make = (x: unknown) =>
-    kind === "work" ? workEntry(x as WorkEntry) : kind === "education" ? educationEntry(x as EducationEntry) : languageEntry(x as Language);
-  const items: unknown[] = kind === "work" ? p.work : kind === "education" ? p.education : p.languages;
+  const make = (x: unknown) => {
+    if (kind === "work") return workEntry(x as WorkEntry);
+    if (kind === "education") return educationEntry(x as EducationEntry);
+    return kind === "languages" ? languageEntry(x as Language) : answerEntry(x as SavedAnswer);
+  };
+  const items: unknown[] = p[kind];
   for (const item of items) list.append(make(item));
-  const add = el("button", { type: "button", className: "sm entry-add", textContent: `+ ${ADD_LABEL[kind]}` });
+  const add = el("button", { type: "button", className: "btn btn-s entry-add", textContent: ADD_LABEL[kind] });
   add.addEventListener("click", () => {
-    const blank = kind === "work" ? emptyWork() : kind === "education" ? emptyEducation() : { language: "", level: "Fluent" };
-    const entry = make(blank);
+    const blank = { work: emptyWork(), education: emptyEducation(), languages: { language: "", level: "Fluent" }, answers: { question: "", answer: "" } };
+    const entry = make(blank[kind]);
     add.before(entry);
     entry.querySelector<HTMLInputElement>("input")?.focus();
   });
@@ -322,16 +385,12 @@ function listEditor(kind: Kind, p: Profile): HTMLElement {
 export function renderForm(form: HTMLFormElement, profile: Profile): void {
   form.replaceChildren();
   for (const section of SECTIONS) {
-    const fieldset = el("fieldset", {}, el("legend", { textContent: section.title }));
+    const fieldset = el("fieldset", { id: section.id }, el("legend", { textContent: section.title }));
     if (section.note) fieldset.append(el("p", { className: "section-note", textContent: section.note }));
     if ("list" in section) {
       fieldset.append(listEditor(section.list, profile));
     } else {
       for (const field of section.fields) {
-        if (field.type === "heading") {
-          fieldset.append(el("h3", { className: "subhead", textContent: field.label }));
-          continue;
-        }
         const control = plainControl(field, profile);
         control.dataset.key = field.key;
         control.dataset.group =
@@ -408,5 +467,8 @@ export function readForm(form: HTMLFormElement, base: Profile): Profile {
   profile.languages = entries("languages")
     .map((e) => ({ language: fieldValue(e, "language"), level: fieldValue(e, "level") }))
     .filter((x) => x.language);
+  profile.answers = entries("answers")
+    .map((e) => ({ question: fieldValue(e, "question"), answer: fieldValue(e, "answer") }))
+    .filter((x) => x.question || x.answer);
   return profile;
 }

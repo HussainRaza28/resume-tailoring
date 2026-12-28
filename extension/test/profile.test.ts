@@ -2,7 +2,6 @@ import { describe, expect, it } from "vitest";
 import {
   DECLINE,
   MAX_RESUME_BYTES,
-  type Store,
   emptyProfile,
   monthParts,
   startOfMonth,
@@ -16,23 +15,7 @@ import {
   withDefaults,
 } from "../src/profile";
 import { readForm, renderForm } from "../src/profileForm";
-
-/** chrome.storage.local's three methods, over a plain object. */
-function memoryStore(): Store & { data: Record<string, unknown> } {
-  const data: Record<string, unknown> = {};
-  return {
-    data,
-    async get(keys) {
-      return Object.fromEntries(keys.filter((k) => k in data).map((k) => [k, structuredClone(data[k])]));
-    },
-    async set(items) {
-      Object.assign(data, structuredClone(items));
-    },
-    async remove(keys) {
-      for (const k of keys) delete data[k];
-    },
-  };
-}
+import { memoryStore } from "./memoryStore";
 
 /** jsdom's File has no arrayBuffer(), so read it the older way. */
 function bytesOf(file: File): Promise<Uint8Array> {
@@ -45,7 +28,7 @@ function bytesOf(file: File): Promise<Uint8Array> {
 
 describe("profile", () => {
   it("defaults every demographic answer to declining", () => {
-    expect(Object.values(emptyProfile().demographics)).toEqual([DECLINE, DECLINE, DECLINE, DECLINE, DECLINE]);
+    expect(Object.values(emptyProfile().demographics)).toEqual(Array(7).fill(DECLINE));
   });
 
   it("fills in fields an older saved profile is missing", () => {
@@ -59,7 +42,7 @@ describe("profile", () => {
   it("saves and loads through storage", async () => {
     const store = memoryStore();
     expect((await loadProfile(store)).firstName).toBe("");
-    await saveProfile({ ...emptyProfile(), firstName: "Jordan", email: "jordan@example.com" }, store);
+    await saveProfile({ ...emptyProfile(), firstName: "Jordan", email: "jordan@example.com" }, "Edited", store);
     expect(await loadProfile(store)).toMatchObject({ firstName: "Jordan", email: "jordan@example.com" });
   });
 
@@ -133,8 +116,8 @@ describe("profile form", () => {
     const form = document.createElement("form");
     renderForm(form, emptyProfile());
     const keys = Array.from(form.querySelectorAll<HTMLElement>("[data-key]")).map((el) => el.dataset.key);
-    expect(keys.slice(0, 18)).toEqual([
-      "firstName", "middleName", "lastName", "hasPreferredName", "preferredFirstName", "preferredLastName",
+    expect(keys.slice(0, 19)).toEqual([
+      "firstName", "middleName", "lastName", "hasPreferredName", "preferredFirstName", "preferredLastName", "pronouns",
       "email", "phoneType", "phoneCountry", "phone", "phoneExtension",
       "country", "street", "street2", "city", "state", "postalCode", "county",
     ]);
@@ -160,7 +143,7 @@ describe("profile form", () => {
     const form = document.createElement("form");
     renderForm(form, emptyProfile());
     const keys = Array.from(form.querySelectorAll<HTMLElement>("[data-key]")).map((el) => el.dataset.key);
-    const lists = ["work", "education", "languages", "questions", "demographics"];
+    const lists = ["work", "education", "languages", "answers", "questions", "demographics"];
     const expected = [
       ...Object.keys(emptyProfile()).filter((k) => !lists.includes(k)),
       ...Object.keys(emptyProfile().questions),
@@ -217,6 +200,32 @@ describe("profile form", () => {
   });
 });
 
+describe("saving as the person types", () => {
+  it("never drops a value the page has no choice or box for", () => {
+    const form = document.createElement("form");
+    const kept = {
+      ...emptyProfile(),
+      securityClearance: "Q Clearance",
+      education: [{ school: "State University", degree: "", field: "", minor: "", gpa: "", current: false, start: "2023", end: "2027-05" }],
+      languages: [{ language: "Spanish", level: "Conversational" }],
+      answers: [{ question: "Shirt size", answer: "M" }, { question: "Not answered yet", answer: "" }],
+    };
+    renderForm(form, kept);
+    expect(readForm(form, emptyProfile())).toEqual(kept);
+  });
+
+  it("says so when an entry is moved or removed, which no box reports", () => {
+    const form = document.createElement("form");
+    document.body.replaceChildren(form);
+    renderForm(form, { ...emptyProfile(), answers: [{ question: "One", answer: "1" }, { question: "Two", answer: "2" }] });
+    let changed = 0;
+    form.addEventListener("change", () => changed++);
+    form.querySelector<HTMLButtonElement>("[data-list='answers'] [aria-label='Remove']")!.click();
+    expect(changed).toBe(1);
+    expect(readForm(form, emptyProfile()).answers).toEqual([{ question: "Two", answer: "2" }]);
+  });
+});
+
 describe("older saved profiles", () => {
   it("moves the phone details, splits the sponsorship answer and turns the start date into a date", () => {
     const old = {
@@ -227,7 +236,7 @@ describe("older saved profiles", () => {
     };
     const p = withDefaults(old as never);
     expect(p).toMatchObject({ phoneType: "Home", phoneCountry: "Canada", sponsorshipNow: "Yes", sponsorshipFuture: "Yes", securityClearance: "None" });
-    expect(p.questions).toEqual({ heardFrom: "Referral", workedHereBefore: "No", over18: "Yes", willingToRelocate: "", availableFrom: "2027-05-01", availableUntil: "" });
+    expect(p.questions).toMatchObject({ heardFrom: "Referral", workedHereBefore: "No", over18: "Yes", willingToRelocate: "", availableFrom: "2027-05-01", availableUntil: "" });
     expect("needsSponsorship" in p || "startDate" in p).toBe(false);
     expect(startOfMonth("05/2027")).toBe("2027-05-01");
     expect(startOfMonth("sometime soon")).toBe("");

@@ -5,25 +5,20 @@
     <title>Tailor Autofill</title>
     <link rel="stylesheet" href="page.css" />
   </head>
-  <body>
-    <main class="popup">
-      <div class="popup-head">
-        <h1 class="grow" style="font-size: 16px">Tailor Autofill</h1>
-        <span id="resume-pill" class="pill">No resume</span>
-      </div>
-      <div class="card">
-        <p id="who" class="muted"></p>
-      </div>
-      <button type="button" id="autofill" class="primary">Autofill this page</button>
-      <p id="result" class="result-line muted" role="status"></p>
-      <button type="button" id="edit">Edit profile</button>
-      <div id="debug" class="card" hidden>
-        <p class="muted" style="margin: 0 0 8px">Debug mode is on.</p>
-        <button type="button" id="copy-last">Copy last debug report</button>
-        <button type="button" id="copy-state">Copy page state (fills nothing)</button>
-        <p id="debug-result" class="result-line muted" role="status"></p>
-      </div>
-    </main>
+  <body class="popup">
+    <header>
+      <h1>Tailor Autofill</h1>
+      <button type="button" id="edit" class="btn btn-s">Profile</button>
+    </header>
+    <p id="who"></p>
+    <button type="button" id="autofill" class="btn btn-primary">Autofill this page</button>
+    <button type="button" id="keep" class="btn">Save my answers from this page</button>
+    <p id="result" role="status"></p>
+    <div id="debug" hidden>
+      <button type="button" id="copy-last" class="btn btn-s">Copy last report</button>
+      <button type="button" id="copy-state" class="btn btn-s">Copy page state</button>
+      <p id="debug-result" role="status"></p>
+    </div>
     <script src="popup.js"></script>
   </body>
 </html>

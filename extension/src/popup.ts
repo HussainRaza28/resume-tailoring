@@ -1,5 +1,5 @@
-/** The toolbar popup: who the profile is for, Autofill for the current tab, and a way to edit the profile. */
-import type { AutofillResult } from "./content";
+/** The toolbar popup: Autofill the current tab, save the answers already on it, and a way to the profile. */
+import type { AutofillResult, KeptResult } from "./content";
 import { loadProfile, loadResume } from "./profile";
 import { loadSettings } from "./settings";
 import { applyTheme } from "./theme";
@@ -8,46 +8,47 @@ applyTheme();
 
 const who = document.getElementById("who")!;
 const result = document.getElementById("result")!;
-const button = document.getElementById("autofill") as HTMLButtonElement;
-
-async function ask(tabId: number): Promise<AutofillResult | undefined> {
-  return chrome.tabs.sendMessage(tabId, { type: "autofill" });
-}
+const buttons = [document.getElementById("autofill"), document.getElementById("keep")] as HTMLButtonElement[];
 
 /**
- * On the known job sites the content script is already in the page. Anywhere
- * else it's added to this one tab now, which the activeTab permission allows
- * because the user clicked; the extension doesn't need access to every site.
+ * Ask the page to do something. On the known job sites the content script is
+ * already in the page. Anywhere else it's added to this one tab now, which the
+ * activeTab permission allows because the person clicked; the extension
+ * doesn't need access to every site.
  */
-async function autofill(): Promise<void> {
+async function ask<T>(type: "autofill" | "keepAnswers", busy: string, say: (answer: T | undefined) => string): Promise<void> {
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
   if (tab?.id === undefined) return;
-  button.disabled = true;
-  result.textContent = "Filling…";
+  const id = tab.id;
+  buttons.forEach((b) => (b.disabled = true));
+  result.textContent = busy;
   try {
-    let answer: AutofillResult | undefined;
-    try {
-      answer = await ask(tab.id);
-    } catch {
-      await chrome.scripting.executeScript({ target: { tabId: tab.id, allFrames: true }, files: ["content.js"] });
-      answer = await ask(tab.id);
-    }
-    result.textContent = answer?.text ?? "No form found on this page.";
+    const send = () => chrome.tabs.sendMessage(id, { type }) as Promise<T | undefined>;
+    const answer = await send().catch(async () => {
+      await chrome.scripting.executeScript({ target: { tabId: id, allFrames: true }, files: ["content.js"] });
+      return send();
+    });
+    result.textContent = say(answer);
   } catch {
-    result.textContent = "This page can't be filled (Chrome's own pages and the Web Store are off limits).";
+    result.textContent = "Chrome doesn't let extensions fill this page.";
   } finally {
-    button.disabled = false;
+    buttons.forEach((b) => (b.disabled = false));
   }
 }
+
+const autofill = () => ask<AutofillResult>("autofill", "Filling…", (answer) => answer?.text ?? "No form found on this page.");
+const keepAnswers = () =>
+  ask<KeptResult>("keepAnswers", "Looking…", (kept) => {
+    const n = kept?.labels.length ?? 0;
+    return n ? `Saved ${n} answer${n === 1 ? "" : "s"}. They're in your profile, under Your own questions.` : "Nothing new to save on this page.";
+  });
 
 async function start(): Promise<void> {
   const [profile, resume] = await Promise.all([loadProfile(), loadResume()]);
   const name = `${profile.firstName} ${profile.lastName}`.trim();
-  who.textContent = name ? `${name} · ${profile.email || "no email yet"}` : "Set up your profile first.";
-  const pill = document.getElementById("resume-pill")!;
-  pill.textContent = resume ? "Resume attached" : "No resume";
-  pill.classList.toggle("positive", Boolean(resume));
-  button.addEventListener("click", autofill);
+  who.textContent = name ? `${name}, ${resume ? resume.name : "no resume yet"}` : "Fill in your profile first.";
+  buttons[0].addEventListener("click", autofill);
+  buttons[1].addEventListener("click", keepAnswers);
   document.getElementById("edit")!.addEventListener("click", () => chrome.runtime.openOptionsPage());
   const settings = await loadSettings();
   if (settings.debug) showDebug(settings.debugValues);

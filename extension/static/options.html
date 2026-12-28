@@ -3,68 +3,137 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Tailor Autofill profile</title>
+    <title>Tailor Autofill</title>
     <link rel="stylesheet" href="page.css" />
   </head>
   <body>
-    <main class="page">
-      <header class="masthead">
-        <canvas class="wake" id="wake" role="img" aria-label="A page of dots that the pointer drags a wake through"></canvas>
-        <div>
-          <h1>Tailor Autofill</h1>
-          <p class="muted">Fill this in once. It stays in this browser and is only used when you press Autofill.</p>
-        </div>
-        <div class="row">
-          <button type="button" id="import" class="sm">Import from Tailor</button>
-          <button type="button" id="theme" class="sm ghost">Theme: system</button>
-        </div>
-      </header>
+    <header class="top">
+      <h1>Tailor Autofill</h1>
+      <span id="saved" class="saved" role="status"></span>
+      <button type="button" id="open" class="btn">Open a file</button>
+    </header>
+    <div class="layout">
+      <nav id="nav" aria-label="Profile sections"></nav>
+      <main>
+        <section id="start" class="start" hidden>
+          <h2>Start with what you already have</h2>
+          <p>
+            Open the file Tailor saves (in the app: Settings, Export for Autofill), or a Tailor Autofill backup from your Downloads folder. Or
+            fill in the boxes below. Everything saves as you type.
+          </p>
+          <button type="button" id="start-open" class="btn btn-primary">Open a file</button>
+          <details>
+            <summary>Coming from version 1.0?</summary>
+            <ol>
+              <li>Open the profile page of the old Tailor Autofill, and press F12, then Console.</li>
+              <li>
+                Paste this line and press Enter. It saves your old profile as a file.
+                <code id="rescue"></code>
+                <button type="button" id="rescue-copy" class="btn btn-s">Copy the line</button>
+              </li>
+              <li>Open that file here, then remove the old Tailor Autofill.</li>
+            </ol>
+          </details>
+        </section>
 
-      <form id="profile" novalidate></form>
+        <section id="resume" class="block">
+          <h2>Resume</h2>
+          <div class="body">
+            <div class="row spread">
+              <span id="resume-status">No resume yet</span>
+              <span class="row">
+                <button type="button" id="resume-remove" class="btn btn-quiet" hidden>Remove</button>
+                <label class="btn" for="resume-file">Choose a PDF</label>
+              </span>
+            </div>
+            <p class="hint">Attached wherever an application asks for one.</p>
+            <input id="resume-file" type="file" accept="application/pdf" hidden />
+          </div>
+        </section>
 
-      <section class="card" aria-labelledby="resume-title">
-        <h2 id="resume-title">Resume</h2>
-        <p class="muted" id="resume-status" style="margin: 4px 0 12px">No resume yet.</p>
-        <div class="row">
-          <label class="button" for="resume-file">Choose PDF</label>
-          <input id="resume-file" type="file" accept="application/pdf" hidden />
-          <button type="button" id="resume-remove" class="ghost danger" hidden>Remove</button>
-        </div>
-      </section>
+        <form id="profile" novalidate></form>
 
-      <section class="card" aria-labelledby="autofill-title">
-        <h2 id="autofill-title">Autofill</h2>
-        <label class="check"><input type="checkbox" id="setting-realTyping" /> Type with real keystrokes on Workday</label>
-        <p class="muted" style="margin: 2px 0 12px">
-          Workday ignores typing a script fakes, so Autofill types and clicks through Chrome's debugger API. While it fills a page,
-          Chrome shows a bar saying "Tailor Autofill started debugging this browser"; it goes away when the fill ends. Nothing is read or sent.
-        </p>
-        <label class="check"><input type="checkbox" id="setting-debug" /> Debug mode</label>
-        <p class="muted" style="margin: 2px 0 8px">
-          After each Autofill, copies a report of every field it touched: label, kind of field, what was set and what the page shows,
-          errors. Values are left out: only their lengths.
-        </p>
-        <label class="check"><input type="checkbox" id="setting-debugValues" /> Include values in the debug report</label>
-        <p id="settings-saved" class="saved" role="status"></p>
-      </section>
+        <section id="versions" class="block">
+          <h2>Versions</h2>
+          <p class="hint">Every change is kept, so you can always go back.</p>
+          <div class="body">
+            <ol id="version-list"></ol>
+            <button type="button" id="version-more" class="btn btn-s" hidden>Show all</button>
+          </div>
+        </section>
 
-      <div class="save-bar">
-        <span id="saved" class="saved" role="status"></span>
-        <button type="submit" form="profile" class="primary">Save profile</button>
-      </div>
-    </main>
+        <section id="backup" class="block">
+          <h2>Backup</h2>
+          <p class="hint">Chrome erases an extension's data when the extension is removed. A file brings it back.</p>
+          <div class="body">
+            <label class="check">
+              <input type="checkbox" id="setting-backupFile" />
+              <span>Keep a backup file in Downloads<em id="backup-status">In the folder Tailor Autofill. Updated after you change something.</em></span>
+            </label>
+            <div class="row">
+              <button type="button" id="backup-save" class="btn">Save a backup now</button>
+              <button type="button" id="backup-open" class="btn">Open a backup</button>
+            </div>
+          </div>
+        </section>
 
-    <input id="import-file" type="file" accept="application/json,.json" hidden />
-    <dialog id="import-dialog" aria-labelledby="import-title">
-      <div class="dialog-body">
-        <h2 id="import-title">Import from Tailor</h2>
-        <p class="muted" id="import-summary"></p>
-        <div class="changes" id="import-changes"></div>
-        <div class="row" style="justify-content: flex-end">
-          <button type="button" id="import-cancel">Cancel</button>
-          <button type="button" id="import-apply" class="primary">Apply</button>
-        </div>
-      </div>
+        <section id="settings" class="block">
+          <h2>Settings</h2>
+          <div class="body">
+            <label class="check">
+              <input type="checkbox" id="setting-remember" />
+              <span>
+                Save the answers I give
+                <em>After an Autofill, what you type or pick in the boxes it left is added to Your own questions. Passwords, ID numbers, bank details,
+                  birth dates and signatures never are.</em>
+              </span>
+            </label>
+            <label class="check">
+              <input type="checkbox" id="any-site" />
+              <span>
+                Show the Autofill button on any website
+                <em>It's already on over 40 job sites. With this on, it also shows up on a company's own application page. Chrome will ask you to allow it.</em>
+              </span>
+            </label>
+            <label class="check">
+              <input type="checkbox" id="setting-realTyping" />
+              <span>
+                Type with real keystrokes on Workday
+                <em>Workday ignores anything else. While it types, Chrome shows a bar saying Tailor Autofill started debugging this browser.</em>
+              </span>
+            </label>
+            <label class="check">
+              <input type="checkbox" id="setting-debug" />
+              <span>
+                Copy a report after each Autofill
+                <em>For sorting out a form that doesn't fill right: every box it touched, without what's in it.</em>
+              </span>
+            </label>
+            <label class="check inset">
+              <input type="checkbox" id="setting-debugValues" />
+              <span>Include what's in the boxes</span>
+            </label>
+            <label class="field theme">Theme
+              <select id="theme">
+                <option value="system">Same as the computer</option>
+                <option value="light">Light</option>
+                <option value="dark">Dark</option>
+              </select>
+            </label>
+          </div>
+        </section>
+      </main>
+    </div>
+
+    <input id="file" type="file" accept="application/json,.json" hidden />
+    <dialog id="review" aria-labelledby="review-title">
+      <h2 id="review-title"></h2>
+      <p id="review-summary"></p>
+      <div class="changes" id="review-changes"></div>
+      <footer>
+        <button type="button" id="review-cancel" class="btn">Cancel</button>
+        <button type="button" id="review-apply" class="btn btn-primary"></button>
+      </footer>
     </dialog>
     <script src="options.js"></script>
   </body>
