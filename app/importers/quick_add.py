@@ -19,7 +19,7 @@ from app.providers.base import CompletionRequest, Image, Provider
 
 # A real posting runs to a few thousand characters. A page with less than this
 # is a shell that loads the posting in the browser, or a sign-in wall.
-MIN_POSTING_CHARS = 600
+MIN_POSTING_CHARS = 400
 
 _URL = re.compile(r"(?:https?://|www\.)[^\s<>\"')\]]+", re.IGNORECASE)
 # Redirects that carry the real address in a parameter.
@@ -81,6 +81,10 @@ def links(text: str) -> list[str]:
     """Every web address in some text, unwrapped, in order and without repeats."""
     found = [unwrap(m.group(0).rstrip(".,;:!?")) for m in _URL.finditer(text)]
     return list(dict.fromkeys(found))
+
+
+def without_links(text: str) -> str:
+    return _URL.sub("", text).strip()
 
 
 def _name(slug: str) -> str:

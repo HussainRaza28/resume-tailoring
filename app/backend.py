@@ -429,6 +429,10 @@ class Backend:
         """Save jobs for later from links, a copied caption or a screenshot. Returns the ones saved."""
         pictures = read_images(images)
         addresses = quick_add.links(text)
+        if not pictures and len(quick_add.without_links(text)) >= quick_add.MIN_POSTING_CHARS:  # a whole posting
+            job = quick_add.FoundJob(company=guess_company(text), role=guess_role(text), posting=text.strip(),
+                                     url=addresses[0] if addresses else "")
+            return [self._save_job(job)]
         found: list[quick_add.FoundJob] = [quick_add.read_link(url) for url in addresses]
         if not found or pictures:
             if not text.strip() and not pictures:
@@ -447,6 +451,8 @@ class Backend:
     def _save_job(self, job: quick_add.FoundJob) -> Application:
         existing = next((a for a in self.db.list_applications() if job.url and a.url == job.url), None)
         if existing is not None:
+            if job.posting and existing.run_id is None:
+                self.db.save_posting(existing.id, job.posting)
             return existing
         company = job.company or web_host(job.url) or "Unnamed"
         app_id = self.db.add_application(None, company, job.role, today(), "saved", job.url)
@@ -753,8 +759,8 @@ class Backend:
     def about(self) -> dict:
         text = self._about()
         undo, redo = self.docs.can_undo_redo(ABOUT) if self.docs.exists(ABOUT) else (False, False)
-        return {"text": text, "versions": self.docs.versions(ABOUT) if text else [], "can_undo": undo, "can_redo": redo,
-                "bring_over": about_me.BRING_OVER, "starter": about_me.STARTER}
+        return {"text": text, "version": self.docs.head(ABOUT), "versions": self.docs.versions(ABOUT) if text else [],
+                "can_undo": undo, "can_redo": redo, "bring_over": about_me.BRING_OVER, "starter": about_me.STARTER}
 
     def save_about(self, text: str, label: str = "Edited your notes") -> dict:
         with self.edit_lock:

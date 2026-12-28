@@ -124,6 +124,14 @@ def test_pasting_links_saves_each_job_once(ready, monkeypatch):  # noqa: F811
     assert ready.ok("workspace", doc=opened["run_id"])["posting"] == "Needs Go", "the posting was kept with the link"
 
 
+def test_a_whole_posting_is_saved_without_asking_a_model(ready):  # noqa: F811
+    text = "Data Intern, Summer 2027\nAbout Newco\n" + "We build things with Python and SQL. " * 15 + "https://newco.example/jobs/3"
+    [app] = ready.ok("quick_add", text=text)
+    assert (app["company"], app["role"], app["url"]) == ("Newco", "Data Intern, Summer 2027", "https://newco.example/jobs/3")
+    opened = ready.ok("open_application", appId=app["id"])
+    assert ready.ok("workspace", doc=opened["run_id"])["posting"] == text
+
+
 def test_a_screenshot_is_read_by_the_model(ready, monkeypatch):  # noqa: F811
     p = use(ready, FakeProvider().reply("read_job", {"company": "Newco", "role": "SWE Intern", "url": "", "posting": "Python"}), monkeypatch)
     [app] = ready.ok("quick_add", images=[{"media_type": "image/png", "data": "aGk="}])
