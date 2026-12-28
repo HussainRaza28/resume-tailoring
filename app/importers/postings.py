@@ -46,6 +46,12 @@ def plain(markup: str) -> str:
     return "\n".join(line for line in lines if line and line != "-")
 
 
+def tidy(text: str) -> str:
+    """A board's own plain text, with its odd spaces made plain ones and at most one blank line in a row."""
+    lines = [" ".join(line.split()) for line in text.splitlines()]
+    return re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
+
+
 def _json(url: str) -> dict:
     try:
         resp = httpx2.get(url, headers={**web.HEADERS, "accept": "application/json"}, timeout=web.TIMEOUT,
@@ -127,7 +133,8 @@ def read(url: str) -> Posting | None:
         if m:
             try:
                 found = reader(m)
-                if found.text.strip():
+                found.text = tidy(found.text)
+                if found.text:
                     return found
             except (ReadError, ValueError, KeyError, TypeError, StopIteration, AttributeError):
                 pass  # the page itself may still work

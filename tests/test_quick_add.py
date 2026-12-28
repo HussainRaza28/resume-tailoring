@@ -91,6 +91,14 @@ def test_lever_ashby_smartrecruiters_and_workday(boards):
     assert (workday.company, workday.role, workday.posting) == ("NVIDIA", "GPU Intern", "Chips")
 
 
+def test_a_boards_odd_spaces_and_blank_lines_are_cleaned_up(boards):
+    uid = "0" * 8 + "-0000-0000-0000-" + "0" * 12
+    boards[f"https://api.lever.co/v0/postings/newco/{uid}"] = {
+        "text": "SWE Intern", "descriptionPlain": "About us\n\u00a0\n\n\nWe\u00a0make  maps", "lists": [], "additionalPlain": "",
+    }
+    assert read_link(f"https://jobs.lever.co/newco/{uid}").posting == "About us\n\nWe make maps"
+
+
 def test_other_sites_are_read_from_their_search_engine_data():
     data = {"@type": "JobPosting", "title": "Intern", "hiringOrganization": {"name": "Acme"}, "description": "<p>Hello</p>"}
     page = f'<script type="application/ld+json">{json.dumps({"@graph": [{"@type": "WebPage"}, data]})}</script>'
