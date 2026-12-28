@@ -5,7 +5,8 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { changes, mergeImport, parseTailorExport } from "../src/importTailor";
+import { changes } from "../src/changes";
+import { mergeImport, parseTailorExport } from "../src/importTailor";
 import { DECLINE, emptyProfile } from "../src/profile";
 import { readForm, renderForm } from "../src/profileForm";
 
@@ -56,7 +57,7 @@ describe("Import from Tailor", () => {
     expect(found.find((c) => c.label === "Role 1")?.now).toBe(
       "Software Engineering Intern, Routing Team · Northwind Logistics · Jun 2025 to Aug 2025 (4 bullets)",
     );
-    expect(found.map((c) => c.label)).toEqual(expect.arrayContaining(["First name", "Role 2", "School 1", "Skills", "Facts"]));
+    expect(found.map((c) => c.label)).toEqual(expect.arrayContaining(["First name", "Role 2", "School 1", "Skills", "Notes from Tailor"]));
     expect(changes(after, mergeImport(after, parseTailorExport(EXPORT)))).toEqual([]);
   });
 

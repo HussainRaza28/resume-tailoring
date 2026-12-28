@@ -8,7 +8,7 @@
  * self-identification answers, languages) is kept as it is. Nothing is saved
  * until the person presses Apply, and everything stays editable afterwards.
  */
-import { type EducationEntry, type Profile, type WorkEntry, emptyEducation, emptyWork, monthParts } from "./profile";
+import { type EducationEntry, type Profile, type WorkEntry, emptyEducation, emptyWork } from "./profile";
 
 export const FORMAT = "tailor-autofill-profile";
 
@@ -76,62 +76,4 @@ export function mergeImport(current: Profile, data: TailorExport): Profile {
   }
   if (data.facts.length) next.facts = [...data.facts];
   return next;
-}
-
-export interface Change {
-  label: string;
-  was: string;
-  now: string;
-}
-
-const LABELS: [keyof Profile, string][] = [
-  ["firstName", "First name"],
-  ["lastName", "Last name"],
-  ["email", "Email"],
-  ["phone", "Phone"],
-  ["linkedin", "LinkedIn"],
-  ["github", "GitHub"],
-  ["portfolio", "Portfolio"],
-];
-
-/** "2025-06" as "Jun 2025". */
-function shortDate(value: string): string {
-  const { monthName, year } = monthParts(value);
-  return monthName && year ? `${monthName.slice(0, 3)} ${year}` : year;
-}
-
-function workLine(w: WorkEntry): string {
-  const dates = [shortDate(w.start), w.current ? "now" : shortDate(w.end)].filter(Boolean).join(" to ");
-  return [w.title, w.company, dates].filter(Boolean).join(" · ") + (w.bullets.length ? ` (${w.bullets.length} bullets)` : "");
-}
-
-function schoolLine(e: EducationEntry): string {
-  return [e.school, [e.degree, e.field].filter(Boolean).join(", "), shortDate(e.end)].filter(Boolean).join(" · ");
-}
-
-/** What the import changes, field by field and entry by entry, for the preview. */
-export function changes(before: Profile, after: Profile): Change[] {
-  const out: Change[] = [];
-  for (const [key, label] of LABELS) {
-    if (before[key] !== after[key]) out.push({ label, was: String(before[key] || ""), now: String(after[key] || "") });
-  }
-  const list = (label: string, a: string[], b: string[]) => {
-    if (a.join("\n") !== b.join("\n")) out.push({ label, was: a.join(", "), now: b.join(", ") });
-  };
-  list("Other links", before.websites, after.websites);
-  const rows = <T,>(label: string, a: T[], b: T[], line: (x: T) => string) => {
-    const n = Math.max(a.length, b.length);
-    for (let i = 0; i < n; i++) {
-      const was = a[i] ? line(a[i]) : "";
-      const now = b[i] ? line(b[i]) : "";
-      if (was !== now || JSON.stringify(a[i]) !== JSON.stringify(b[i])) out.push({ label: `${label} ${i + 1}`, was, now: now || "Removed" });
-    }
-  };
-  rows("Role", before.work, after.work, workLine);
-  rows("School", before.education, after.education, schoolLine);
-  list("Skills", before.skills, after.skills);
-  if (before.facts.join("\n") !== after.facts.join("\n")) {
-    out.push({ label: "Facts", was: before.facts.length ? `${before.facts.length} facts` : "", now: `${after.facts.length} facts` });
-  }
-  return out;
 }

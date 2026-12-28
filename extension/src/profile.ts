@@ -5,10 +5,14 @@
  * no network calls, so none of this ever leaves the browser.
  */
 
+import { type Version, addVersion } from "./history";
+
 export const DECLINE = "Decline to answer";
 
 export interface Demographics {
   gender: string;
+  transgender: string;
+  orientation: string;
   hispanicLatino: string;
   race: string;
   veteran: string;
@@ -48,6 +52,12 @@ export interface Language {
   level: string;
 }
 
+/** An answer to a question the profile has no field for: typed in by the person, or kept from an application. */
+export interface SavedAnswer {
+  question: string;
+  answer: string;
+}
+
 /** Answers to the questions most applications ask. Yes/No answers are "Yes", "No" or "" when not set. */
 export interface Questions {
   heardFrom: string;
@@ -55,6 +65,20 @@ export interface Questions {
   workedHereBefore: string;
   over18: string;
   willingToRelocate: string;
+  /** Able to work on site, in person or hybrid. */
+  onsite: string;
+  /** Pay looked for, as the person would write it: "$35 an hour". */
+  salary: string;
+  noticePeriod: string;
+  yearsExperience: string;
+  /** Freshman, Sophomore and so on, for internship forms. */
+  classStanding: string;
+  highestEducation: string;
+  driversLicense: string;
+  /** Related to anyone at the company applied to. */
+  relatives: string;
+  /** Bound by a non-compete or similar agreement. */
+  nonCompete: string;
   /** Availability, "YYYY-MM-DD" as an <input type="date"> gives it. */
   availableFrom: string;
   availableUntil: string;
@@ -74,6 +98,7 @@ export interface Profile {
   hasPreferredName: boolean;
   preferredFirstName: string;
   preferredLastName: string;
+  pronouns: string;
   email: string;
   /** "Mobile", "Home" or "Work". */
   phoneType: string;
@@ -110,6 +135,8 @@ export interface Profile {
   /** "None" unless the person holds one: "Public Trust", "Secret", "Top Secret" and so on. */
   securityClearance: string;
   questions: Questions;
+  /** The person's own questions and answers, tried on any field whose question matches (fill/answers.ts). */
+  answers: SavedAnswer[];
   demographics: Demographics;
   /** Facts from Tailor's facts bank, kept for reference. Autofill doesn't type them anywhere. */
   facts: string[];
@@ -128,6 +155,15 @@ export const DEFAULT_QUESTIONS: Questions = {
   workedHereBefore: "No",
   over18: "Yes",
   willingToRelocate: "",
+  onsite: "",
+  salary: "",
+  noticePeriod: "",
+  yearsExperience: "",
+  classStanding: "",
+  highestEducation: "",
+  driversLicense: "",
+  relatives: "",
+  nonCompete: "",
   availableFrom: "",
   availableUntil: "",
 };
@@ -150,6 +186,7 @@ export function emptyProfile(): Profile {
     hasPreferredName: false,
     preferredFirstName: "",
     preferredLastName: "",
+    pronouns: "",
     email: "",
     phoneType: "Mobile",
     phoneCountry: "United States",
@@ -176,9 +213,18 @@ export function emptyProfile(): Profile {
     usCitizen: "",
     securityClearance: NO_CLEARANCE,
     questions: { ...DEFAULT_QUESTIONS },
+    answers: [],
     facts: [],
     // Every demographic question defaults to declining.
-    demographics: { gender: DECLINE, hispanicLatino: DECLINE, race: DECLINE, veteran: DECLINE, disability: DECLINE },
+    demographics: {
+      gender: DECLINE,
+      transgender: DECLINE,
+      orientation: DECLINE,
+      hispanicLatino: DECLINE,
+      race: DECLINE,
+      veteran: DECLINE,
+      disability: DECLINE,
+    },
   };
 }
 
@@ -262,8 +308,16 @@ export async function loadProfile(store: Store = chromeStore()): Promise<Profile
   return withDefaults(got.profile as Partial<Profile> | undefined);
 }
 
-export async function saveProfile(profile: Profile, store: Store = chromeStore()): Promise<void> {
-  await store.set({ profile });
+/** Save the profile, and keep this version in the history (history.ts). ``what`` is the history's name for the change. */
+export async function saveProfile(profile: Profile, what = "Edited", store: Store = chromeStore()): Promise<void> {
+  const got = await store.get(["profile", "history"]);
+  const history = addVersion((got.history as Version[] | undefined) ?? [], got.profile as Profile | undefined, profile, what);
+  // One write, so the profile and its history can't disagree.
+  await store.set({ profile, history });
+}
+
+export async function loadHistory(store: Store = chromeStore()): Promise<Version[]> {
+  return ((await store.get(["history"])).history as Version[] | undefined) ?? [];
 }
 
 export async function loadResume(store: Store = chromeStore()): Promise<StoredResume | null> {
