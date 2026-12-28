@@ -7,6 +7,7 @@
  */
 import { bulletLines, withScheme } from "./format";
 import { DECLINE, type Profile, monthParts, preferredName, today, usDate } from "../profile";
+import { otherNames } from "./names";
 
 export type FieldKey =
   | "firstName"
@@ -15,6 +16,7 @@ export type FieldKey =
   | "fullName"
   | "preferredFirstName"
   | "preferredLastName"
+  | "pronouns"
   | "email"
   | "phone"
   | "phoneExtension"
@@ -55,6 +57,8 @@ export type FieldKey =
   | "availableFromDay"
   | "availableFromYear"
   | "gender"
+  | "transgender"
+  | "orientation"
   | "hispanicLatino"
   | "race"
   | "veteran"
@@ -64,6 +68,15 @@ export type FieldKey =
   | "heardFrom"
   | "workedHereBefore"
   | "over18"
+  | "onsite"
+  | "salary"
+  | "noticePeriod"
+  | "yearsExperience"
+  | "classStanding"
+  | "highestEducation"
+  | "driversLicense"
+  | "relatives"
+  | "nonCompete"
   | "phoneType"
   | "phoneCountry"
   | "skills"
@@ -138,6 +151,7 @@ export const OPTIONAL_KEYS = new Set<FieldKey>([
 /** Label rules, most specific first. Tested against the label in lower case. */
 export const LABEL_RULES: [FieldKey, RegExp][] = [
   ["resume", /\b(resume|résumé|cv)\b/],
+  ["pronouns", /\bpronouns?\b/],
   // Preferred before legal: "Preferred first name" has "first name" in it.
   ["preferredLastName", /preferred (last|family) name/],
   ["preferredFirstName", /preferred (first |given )?name|nick ?name/],
@@ -149,7 +163,16 @@ export const LABEL_RULES: [FieldKey, RegExp][] = [
   ["email", /\be-?mail\b/],
   ["heardFrom", /how did you (hear|find|learn)|where did you (hear|find|learn)|referral source|source of (application|referral)/],
   ["workedHereBefore", /previously (worked|been employed)|ever (worked|been employed)|former employee|currently or previously (employed|worked)|worked (for|at|here)\b.*\bbefore\b/],
-  ["over18", /\b18\b|eighteen|legal working age|age of majority/],
+  ["over18", /\b(at least|over|older than|are you|age of|minimum age).{0,12}\b18\b(?! months)|\b18 (years|or older|or over|and older|and over)\b|eighteen|legal working age|age of majority/],
+  ["relatives", /\brelatives?\b|family members?\b|related to (any|a|an|someone|anyone)\b/],
+  ["nonCompete", /non-? ?(compete|competition|solicit)|restrictive covenant/],
+  ["driversLicense", /driver'?s? licen[sc]e(?!.*(number| no\b))/],
+  ["salary", /salary|desired (pay|compensation|rate)|(pay|compensation|wage|rate) (expectation|requirement|range)|(expected|target) (pay|compensation|hourly|rate|wage)|hourly rate/],
+  ["noticePeriod", /notice period/],
+  // How long they've worked overall. A question about years with one tool isn't this one.
+  ["yearsExperience", /years of ((relevant|related|professional|work|working|industry|total|full-time|overall) )*experience( do you have)?$/],
+  ["classStanding", /class (standing|year)|academic (standing|year|level)|(current )?(year|grade)( level)? (in|of|at) (school|college|university|study|your (degree|studies|program))|school year|(what|which) year (are|will) you/],
+  ["highestEducation", /highest (level of |completed |degree )*(education|degree|qualification)|^(education level|level of education)$|highest .*(completed|attained|obtained)/],
   ["phoneType", /phone (device )?type|type of phone/],
   ["phoneCountry", /(country|phone) (phone )?code|dialing code/],
   ["phoneExtension", /\bext(ension)?\b/],
@@ -167,6 +190,7 @@ export const LABEL_RULES: [FieldKey, RegExp][] = [
   ["hasClearance", /(do|have) you (currently )?(have|hold|held|possess|obtained).*clearance|active .*clearance/],
   ["securityClearance", /clearance/],
   ["willingToRelocate", /relocat/],
+  ["onsite", /(work|able|willing|comfortable|commute|come|available)\b.*\b(on-? ?site|in-? ?person|in (the|our|an) office|in-office|hybrid)\b|^(on-?site|hybrid|in-office)\b/],
   ["currentlyEnrolled", /currently enrolled|currently (a )?student|are you (a )?(current )?student|enrolled in (a|an) /],
   ["availableUntil", /available until|availability end|end date of (your )?availab|until what date|last (day|date) (you are |you're )?available/],
   ["availableFrom", /start date|available to start|earliest (possible )?start|when can you start|availab(le|ility) (start|from|date)|date available/],
@@ -180,6 +204,8 @@ export const LABEL_RULES: [FieldKey, RegExp][] = [
   ["degree", /\bdegree\b/],
   ["hispanicLatino", /hispanic|latin[oax]/],
   ["race", /\brace\b|ethnicit/],
+  ["transgender", /transgender/],
+  ["orientation", /sexual orientation|lgbtq?/],
   ["gender", /\bgender\b|\bsex\b/],
   ["veteran", /veteran/],
   ["disability", /disabilit/],
@@ -199,6 +225,52 @@ export const LABEL_RULES: [FieldKey, RegExp][] = [
   ["skills", /^(technical )?skills\b/],
   ["fullName", /^(full |legal |your )?name\b/],
 ];
+
+/** What a page says a field is for, for the browser's own autofill. */
+const AUTOCOMPLETE: Record<string, FieldKey> = {
+  "given-name": "firstName",
+  "additional-name": "middleName",
+  "family-name": "lastName",
+  name: "fullName",
+  nickname: "preferredFirstName",
+  email: "email",
+  tel: "phone",
+  "tel-national": "phone",
+  "tel-country-code": "phoneCountry",
+  "tel-extension": "phoneExtension",
+  "street-address": "street",
+  "address-line1": "street",
+  "address-line2": "street2",
+  "address-level2": "city",
+  "address-level1": "state",
+  "postal-code": "postalCode",
+  country: "country",
+  "country-name": "country",
+  organization: "currentCompany",
+  "organization-title": "currentTitle",
+};
+
+/** Keys a field's own name can be trusted for when its label says nothing: names, contact details, links. */
+const BY_NAME = new Set<FieldKey>([
+  "firstName", "middleName", "lastName", "fullName", "email", "phone", "street", "street2", "city", "state", "postalCode", "country",
+  "linkedin", "github", "portfolio", "resume",
+]);
+
+/**
+ * The key from what the page's own code calls a field: its autocomplete
+ * attribute, or its name or id ("candidate[first_name]", "applicantEmail").
+ * Works on sites the extension has never heard of.
+ */
+export function keyForAttributes(el: Element): FieldKey | null {
+  const auto = (el.getAttribute("autocomplete") ?? "").toLowerCase().split(/\s+/).pop() ?? "";
+  if (AUTOCOMPLETE[auto]) return AUTOCOMPLETE[auto];
+  for (const name of [el.getAttribute("name"), el.id]) {
+    const words = (name ?? "").replace(/([a-z])([A-Z])/g, "$1 $2").replace(/[^A-Za-z0-9]+/g, " ").replace(/\b(fname|lname)\b/gi, (m) => (m[0].toLowerCase() === "f" ? "first name" : "last name"));
+    const key = keyForLabel(words);
+    if (key && BY_NAME.has(key)) return key;
+  }
+  return null;
+}
 
 /** The key a label asks for, or null. */
 export function keyForLabel(label: string): FieldKey | null {
@@ -344,6 +416,15 @@ export function valueFor(key: FieldKey, p: Profile, index = 0): string {
     case "heardFrom":
     case "workedHereBefore":
     case "over18":
+    case "onsite":
+    case "salary":
+    case "noticePeriod":
+    case "yearsExperience":
+    case "classStanding":
+    case "highestEducation":
+    case "driversLicense":
+    case "relatives":
+    case "nonCompete":
       return p.questions[key];
     case "todayDate":
       return now;
@@ -354,6 +435,8 @@ export function valueFor(key: FieldKey, p: Profile, index = 0): string {
     case "todayYear":
       return now.slice(6);
     case "gender":
+    case "transgender":
+    case "orientation":
     case "hispanicLatino":
     case "race":
     case "veteran":
@@ -405,7 +488,8 @@ export function choiceScore(choice: string, wanted: string): number {
   // "I am not a protected veteran" and "No, I do not have a disability" mean no, and
   // must not match a yes. "Asian (Not Hispanic or Latino)" isn't a no answer.
   if (NO_ANSWER.test(w) !== NO_ANSWER.test(c)) return 0;
-  if (c.includes(w) || w.includes(c)) return 70;
+  // Whole words: "IA" is not in "Indiana".
+  if (` ${c} `.includes(` ${w} `) || ` ${w} `.includes(` ${c} `)) return 70;
   const words = w.split(" ").filter((x) => x.length > 2);
   const shared = words.filter((x) => c.split(" ").includes(x)).length;
   return words.length ? Math.round((shared / words.length) * 60) : 0;
@@ -422,7 +506,11 @@ export function bestChoice(choices: string[], wanted: string): number {
       bestScore = score;
     }
   });
-  return best;
+  if (bestScore >= 70) return best;
+  // The same answer under another name: "IL" for Illinois, "Bachelors" for a B.S.
+  const names = otherNames(wanted);
+  const named = choices.findIndex((choice) => names.includes(normalize(choice)));
+  return named >= 0 ? named : best;
 }
 
 /**
