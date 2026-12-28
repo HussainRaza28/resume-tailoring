@@ -1,37 +1,39 @@
 import { describe, expect, it } from "vitest";
-import { clock, duration, median, money, pct, signed, tokens } from "./format";
+import { ago, daysUntil, dueLabel, money, plural, shortDate, today } from "./format";
 
-describe("format", () => {
-  it("money", () => {
-    expect(money(0)).toBe("$0.00");
-    expect(money(0.0031)).toBe("$0.0031");
-    expect(money(1.234)).toBe("$1.23");
-    expect(money(null)).toBe("–");
+const now = new Date(2026, 11, 28, 9, 30);
+
+describe("dates", () => {
+  it("says how long ago in the words people use", () => {
+    const at = (minutes: number) => new Date(now.getTime() - minutes * 60_000).toISOString();
+    expect(ago(at(0), now)).toBe("just now");
+    expect(ago(at(12), now)).toBe("12 min ago");
+    expect(ago(at(3 * 60 + 5), now)).toBe("3 h ago");
+    expect(ago(at(30 * 60), now)).toBe("yesterday");
+    expect(ago(at(24 * 60 * 5), now)).toBe(shortDate(at(24 * 60 * 5), now));
+    expect(ago("not a date", now)).toBe("");
   });
-  it("tokens", () => {
-    expect(tokens(950)).toBe("950");
-    expect(tokens(12_400)).toBe("12k");
-    expect(tokens(1_500)).toBe("1.5k");
-    expect(tokens(2_300_000)).toBe("2.3M");
+
+  it("counts days by the calendar, not by 24 hours", () => {
+    expect(today(now)).toBe("2026-12-28");
+    expect(daysUntil("2026-12-29", new Date(2026, 11, 28, 23, 59))).toBe(1);
+    expect(["2026-12-28", "2026-12-29", "2027-01-03", "2026-12-27", "2026-12-20"].map((d) => dueLabel(d, now))).toEqual([
+      "today",
+      "tomorrow",
+      "in 6 days",
+      "1 day late",
+      "8 days late",
+    ]);
   });
-  it("duration and clock", () => {
-    expect(duration(38_200)).toBe("38 s");
-    expect(duration(125_000)).toBe("2 m 5 s");
-    expect(duration(3_720_000)).toBe("1 h 2 m");
-    expect(duration(null)).toBe("–");
-    expect(clock(247_000)).toBe("04:07");
-    expect(clock(3_729_000)).toBe("1:02:09");
+
+  it("adds the year only when it isn't this one", () => {
+    expect(shortDate("2026-12-01", now)).not.toContain("2026");
+    expect(shortDate("2025-12-01", now)).toContain("2025");
+    expect(shortDate("soon", now)).toBe("soon");
   });
-  it("median", () => {
-    expect(median([])).toBeNull();
-    expect(median([3, 1, 2])).toBe(2);
-    expect(median([4, 1, 3, 2])).toBe(2.5);
-  });
-  it("pct and signed", () => {
-    expect(pct(0.756)).toBe("76%");
-    expect(pct(undefined)).toBe("–");
-    expect(signed(12)).toBe("+12");
-    expect(signed(-3)).toBe("-3");
-    expect(signed(0)).toBe("0");
-  });
+});
+
+it("writes amounts and counts", () => {
+  expect([money(0), money(0.004), money(1.234)]).toEqual(["$0.00", "under $0.01", "$1.23"]);
+  expect([plural(1, "line"), plural(2, "line"), plural(1200, "role")]).toEqual(["1 line", "2 lines", `${(1200).toLocaleString()} roles`]);
 });

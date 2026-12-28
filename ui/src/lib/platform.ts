@@ -1,43 +1,14 @@
-/** Native dialogs, clipboard and "show in folder", with plain browser fallbacks so the
- *  UI also runs in a normal browser (mock mode, screenshots, Playwright). */
+/** Native dialogs, the clipboard and pictures. */
 
+import type { Picture } from "./api";
 import { call } from "./ipc";
 
-/** True inside the desktop app. The app opens the built page from a file:// address and
- *  pywebview adds `window.pywebview` to it. The browser mock is always served over http,
- *  so neither is true there. The window URL carries no query string: on Windows a "?" in
- *  a file URL ends up in the file name and the page fails to load. */
-export const inDesktop = typeof window !== "undefined" && (location.protocol === "file:" || window.pywebview !== undefined);
-
-export async function pickFolder(defaultPath?: string): Promise<string | null> {
-  if (!inDesktop) return "/Users/you/Documents/Resumes";
-  return call<string | null>("pick_folder", { defaultPath: defaultPath ?? "" });
-}
-
-export async function pickTexFile(): Promise<string | null> {
-  if (!inDesktop) return null;
-  return call<string | null>("pick_tex_file");
-}
-
-/** Pick a program file, such as the claude or codex command. Null in the browser mock. */
-export async function pickProgram(): Promise<string | null> {
-  if (!inDesktop) return null;
-  return call<string | null>("pick_program");
-}
-
-/**
- * Save the profile for the Tailor Autofill extension. The desktop app asks where
- * with a save dialog; the browser mock downloads it. The saved path, or null.
- */
-export async function exportAutofill(): Promise<string | null> {
-  if (inDesktop) return call<string | null>("export_autofill");
-  const data = await call<Record<string, unknown>>("autofill_profile");
-  const url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: "application/json" }));
-  const a = Object.assign(document.createElement("a"), { href: url, download: "Tailor_Autofill_Profile.json" });
-  a.click();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
-  return "Tailor_Autofill_Profile.json";
-}
+export const pickFolder = (defaultPath = "") => call<string | null>("pick_folder", { defaultPath });
+export const pickTexFile = () => call<string | null>("pick_tex_file");
+/** Pick a program file, such as the claude or codex command. */
+export const pickProgram = () => call<string | null>("pick_program");
+/** Show a file in Finder or Explorer. */
+export const reveal = (path: string) => call<void>("reveal", { path });
 
 export async function writeClipboard(text: string): Promise<void> {
   try {
@@ -56,10 +27,39 @@ export async function writeClipboard(text: string): Promise<void> {
   area.remove();
 }
 
-export async function reveal(path: string): Promise<void> {
-  if (!inDesktop) return;
-  await call<void>("reveal", { path });
+/** A file's bytes as base64. */
+export function fileToBase64(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result).split(",", 2)[1] ?? "");
+    reader.onerror = () => reject({ kind: "io", message: "That file could not be read." });
+    reader.readAsDataURL(file);
+  });
+}
+
+/** Longer sides than this say nothing more to a model, and phone screenshots go well past it. */
+const MAX_SIDE = 1800;
+
+/** A picture ready to send. A large one is scaled down first. */
+export async function readPicture(file: File): Promise<Picture> {
+  const bitmap = await createImageBitmap(file).catch(() => null);
+  if (!bitmap) throw { kind: "invalid", message: "That picture could not be read. Use a PNG or JPEG." };
+  const scale = Math.min(1, MAX_SIDE / Math.max(bitmap.width, bitmap.height));
+  if (scale === 1 && file.size < 1_500_000 && /^image\/(png|jpeg|webp|gif)$/.test(file.type)) {
+    return { media_type: file.type, data: await fileToBase64(file) };
+  }
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.round(bitmap.width * scale);
+  canvas.height = Math.round(bitmap.height * scale);
+  canvas.getContext("2d")!.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+  return { media_type: "image/jpeg", data: canvas.toDataURL("image/jpeg", 0.88).split(",", 2)[1] };
+}
+
+/** The pictures in a paste or a drop. */
+export function picturesIn(data: DataTransfer | null): File[] {
+  return Array.from(data?.files ?? []).filter((f) => f.type.startsWith("image/"));
 }
 
 export const isMac = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
 export const modKey = isMac ? "⌘" : "Ctrl+";
+export const isMod = (e: { metaKey: boolean; ctrlKey: boolean }) => (isMac ? e.metaKey : e.ctrlKey);

@@ -1,59 +1,50 @@
-/** Number and time formatting for the UI. Missing values print as an en dash. */
+/** Dates and amounts for the page. */
 
-const DASH = "–";
-
-export function money(usd: number | null | undefined): string {
-  if (usd == null || Number.isNaN(usd)) return DASH;
-  if (usd === 0) return "$0.00";
-  if (usd < 0.01) return `$${usd.toFixed(4)}`;
-  return `$${usd.toFixed(2)}`;
+export function money(usd: number): string {
+  return usd > 0 && usd < 0.01 ? "under $0.01" : `$${usd.toFixed(2)}`;
 }
 
-export function tokens(n: number): string {
-  if (n < 1000) return `${n}`;
-  if (n < 1_000_000) return `${(n / 1000).toFixed(n < 10_000 ? 1 : 0)}k`;
-  return `${(n / 1_000_000).toFixed(1)}M`;
-}
-
-export function duration(ms: number | null | undefined): string {
-  if (ms == null || ms < 0) return DASH;
-  const s = Math.round(ms / 1000);
-  if (s < 60) return `${s} s`;
-  const m = Math.floor(s / 60);
-  const r = s % 60;
-  if (m < 60) return r ? `${m} m ${r} s` : `${m} m`;
-  return `${Math.floor(m / 60)} h ${m % 60} m`;
-}
-
-/** Stopwatch display, e.g. 04:07 or 1:02:09. */
-export function clock(ms: number): string {
-  const total = Math.max(0, Math.floor(ms / 1000));
-  const h = Math.floor(total / 3600);
-  const m = Math.floor((total % 3600) / 60);
-  const s = total % 60;
+/** Today as YYYY-MM-DD, by the clock on the wall. */
+export function today(now = new Date()): string {
   const pad = (n: number) => String(n).padStart(2, "0");
-  return h ? `${h}:${pad(m)}:${pad(s)}` : `${pad(m)}:${pad(s)}`;
+  return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
 }
 
-export function pct(x: number | null | undefined, digits = 0): string {
-  if (x == null || Number.isNaN(x)) return DASH;
-  return `${(x * 100).toFixed(digits)}%`;
-}
-
-export function median(xs: number[]): number | null {
-  if (!xs.length) return null;
-  const s = [...xs].sort((a, b) => a - b);
-  const mid = Math.floor(s.length / 2);
-  return s.length % 2 ? s[mid] : (s[mid - 1] + s[mid]) / 2;
-}
-
-export function shortDate(iso: string): string {
-  const d = new Date(iso);
+/** "Dec 28", with the year when it isn't this one. */
+export function shortDate(iso: string, now = new Date()): string {
+  const d = new Date(iso.length === 10 ? `${iso}T12:00:00` : iso);
   if (Number.isNaN(d.getTime())) return iso;
-  return d.toLocaleDateString(undefined, { month: "short", day: "numeric" });
+  const year = d.getFullYear() === now.getFullYear() ? undefined : "numeric";
+  return d.toLocaleDateString(undefined, { month: "short", day: "numeric", year });
 }
 
-/** Signed delta, e.g. "+12", "0", "-3". */
-export function signed(n: number): string {
-  return n > 0 ? `+${n}` : `${n}`;
+/** How long ago something was: "just now", "12 min ago", "3 h ago", "yesterday", then the date. */
+export function ago(iso: string, now = new Date()): string {
+  const then = new Date(iso);
+  if (Number.isNaN(then.getTime())) return "";
+  const minutes = Math.floor((now.getTime() - then.getTime()) / 60_000);
+  if (minutes < 1) return "just now";
+  if (minutes < 60) return `${minutes} min ago`;
+  if (minutes < 60 * 24) return `${Math.floor(minutes / 60)} h ago`;
+  if (minutes < 60 * 48) return "yesterday";
+  return shortDate(iso, now);
+}
+
+/** Days from today to a date; negative when it has passed. */
+export function daysUntil(day: string, now = new Date()): number {
+  const at = (s: string) => Date.UTC(+s.slice(0, 4), +s.slice(5, 7) - 1, +s.slice(8, 10));
+  return Math.round((at(day) - at(today(now))) / 86_400_000);
+}
+
+/** "today", "tomorrow", "in 4 days", "3 days late". */
+export function dueLabel(day: string, now = new Date()): string {
+  const n = daysUntil(day, now);
+  if (n === 0) return "today";
+  if (n === 1) return "tomorrow";
+  if (n > 1) return `in ${n} days`;
+  return n === -1 ? "1 day late" : `${-n} days late`;
+}
+
+export function plural(n: number, one: string, many = `${one}s`): string {
+  return `${n.toLocaleString()} ${n === 1 ? one : many}`;
 }

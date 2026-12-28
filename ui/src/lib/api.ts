@@ -1,226 +1,127 @@
-/** Typed calls into the Python backend. Types mirror the Pydantic models in app/. */
+/** Typed calls into the Python backend. The types mirror the Pydantic models in app/. */
 
 import { base64ToBytes, call, openChannel } from "./ipc";
 
 export type ProviderId = "claude_api" | "claude_code" | "codex" | "gemini" | "ollama" | "demo";
-export type CheckStatus = "ok" | "blocked" | "unchanged";
-export type DecisionState = "pending" | "accepted" | "rejected";
-export type AppStatus = "tailored" | "applied" | "interview" | "offer" | "rejected";
-export const APP_STATUSES: AppStatus[] = ["tailored", "applied", "interview", "offer", "rejected"];
+export type AppStatus = "saved" | "tailored" | "applied" | "interview" | "offer" | "rejected";
+export const APP_STATUSES: AppStatus[] = ["saved", "tailored", "applied", "interview", "offer", "rejected"];
+export const STATUS_LABELS: Record<AppStatus, string> = {
+  saved: "Saved",
+  tailored: "Drafting",
+  applied: "Applied",
+  interview: "Interview",
+  offer: "Offer",
+  rejected: "Rejected",
+};
 
-export interface Usage {
-  input_tokens: number;
-  output_tokens: number;
-  cache_read_tokens: number;
-  cache_write_tokens: number;
-}
+/** The main resume and the notes. Any other document id is an application's resume. */
+export const BASE = "base";
+export const ABOUT = "about";
 
-export interface RedFlag {
-  flag: string;
-  why: string;
-  section: string;
-}
-
-export interface Claim {
-  text: string;
-  kind: "number" | "proper_noun" | "skill";
-  supported: boolean;
-}
-
-export interface Violation {
-  rule: string;
-  excerpt: string;
-  message: string;
-}
-
-export interface CheckedRewrite {
-  bullet_id: string;
-  entry: string;
-  section: string;
-  old_text: string;
-  new_text: string;
-  sources: string[];
-  why: string;
-  status: CheckStatus;
-  grounding: { claims: Claim[]; citation_errors: string[] };
-  style: Violation[];
-  reasons: string[];
-  /** Numbers, names and skills in the original that the rewrite left out. */
-  dropped: string[];
-  /** Style findings and dropped details. Shown as a warning; they never block Accept. */
-  warnings: string[];
-  /** For an unchanged line: "same_text", "skipped", "bold_only" or "reorder_only". */
-  unchanged_reason?: string;
-  /** What the line is: "Bullet", "Graduation date", "Tech stack", "Coursework". */
-  label?: string;
-  /** The note that asked for this change, when the person asked for it. */
-  asked?: string;
-  /** "add" or "change" for a note's request, "edit" for a hand edit. */
-  asked_kind?: string;
-}
-
-/** One line of the resume, for editing any of them by hand. */
-export interface ResumeLine {
-  id: string;
-  label: string;
-  heading: string;
-  section: string;
-  text: string;
-  original: string;
-  /** A fact (date, GPA, title, school): the model never changes it, the person may. */
-  protected: boolean;
-}
-
-/** What the rewrite did with one advice item from the score or one note. */
-export interface ItemResult {
-  id: string;
-  kind: "advice" | "note";
-  text: string;
-  status: "applied" | "blocked" | "couldnt_act" | "ask";
-  /** The lines it changed, or the lines an unclear note could mean. */
-  lines: string[];
-  why: string;
-}
-
-/** What the last rewrite did, so the interface can say why nothing changed. */
-export interface RewriteSummary {
-  lines: number;
-  changed: number;
-  blocked: number;
-  same_text: number;
-  skipped: number;
-  bold_only: number;
-  reorder_only: number;
-  unknown_ids: string[];
-  retried: boolean;
-  retry_error: string;
-  had_advice: boolean;
-  block_reasons: string[];
-  protected_blocked?: number;
-  asked?: number;
-  items?: ItemResult[];
-  message: string;
-}
-
-/** The first step: the base resume's ATS score and its top red flags. */
-export interface ScoreResult {
+export interface Application {
+  id: number;
+  /** The id of its resume, once one has been made. */
+  run_id: string | null;
   company: string;
   role: string;
-  ats: number;
-  red_flags: RedFlag[];
+  /** YYYY-MM-DD: when it was applied to, or added. */
+  date: string;
+  status: AppStatus;
+  notes: string;
+  url: string;
+  follow_up: string;
+  updated_at: string;
 }
 
-/** The base and tailored resume, scored in one reply. */
-export interface FinalScore {
-  before: number;
-  after: number;
-  /** The bullet texts that were scored, to tell when later decisions made it stale. */
-  scored: Record<string, string>;
+export interface Change {
+  before: string;
+  after: string;
 }
 
-export type ModelStep = "score" | "rewrite" | "rescore";
+export interface ReplyDetail {
+  changes?: Change[];
+  /** Numbers, skills and phrases to read twice. They never block anything. */
+  flags?: string[];
+  remembered?: string[];
+  problem?: string | null;
+  pages?: number | null;
+}
+
+export interface Message {
+  id: number;
+  created_at: string;
+  role: "user" | "assistant";
+  text: string;
+  version_id: number | null;
+  detail: ReplyDetail;
+}
+
+export type VersionSource = "start" | "chat" | "edit" | "source" | "restore" | "claude" | "file";
+
+export interface Version {
+  id: number;
+  doc: string;
+  parent: number | null;
+  created_at: string;
+  source: VersionSource;
+  label: string;
+  pages: number | null;
+}
 
 export interface SkillStatus {
   skill: string;
   tier: "required" | "preferred" | "mentioned";
+  /** This resume shows it. */
   covered: boolean;
+  /** Their resume or notes show it. */
   have: boolean;
+  /** They have it, and this resume doesn't show it. */
   addable: boolean;
-  evidence: string | null;
 }
 
-export interface Coverage {
-  skills: SkillStatus[];
-  required_total: number;
-  required_have: number;
-  required_covered: number;
-  preferred_total: number;
-  preferred_have: number;
-  preferred_covered: number;
-}
-
-export interface StepRecord {
-  step: string;
-  usage: Usage;
-  duration_ms: number;
-  model: string;
-  blocked_claims: number;
-  style_violations: number;
-  cost_usd: number | null;
-}
-
-export interface TrimHint {
-  bullet_id: string;
-  text: string;
-  lines: number;
-  cut_chars: number;
-}
-
-export interface RunState {
-  id: string;
-  created_at: string;
-  company: string;
-  role: string;
-  posting: string;
-  provider: string;
-  model: string;
-  pasted_at_ms: number | null;
-  exported_at_ms: number | null;
-  /** The posting's link, when the run started from Jobs. */
-  posting_url: string;
-  score: ScoreResult | null;
-  rewrites: CheckedRewrite[];
-  /** Null until a rewrite has finished. */
-  rewrite_summary?: RewriteSummary | null;
-  decisions: Record<string, { state: DecisionState; origin: string }>;
-  removed: string[];
-  final: FinalScore | null;
-  /** Facts saved from this run's "Anything to add?" note. */
-  note_fact_ids: string[];
-  /** Changes the note asked for ("change graduation date to 2027"), as typed. */
-  note_asks?: string[];
-  posting_skills: { required: string[]; preferred: string[]; mentioned: string[] };
-  coverage_before: Coverage | null;
-  coverage_after: Coverage | null;
-  steps: StepRecord[];
+export interface Workspace {
+  doc: string;
+  version: number | null;
+  can_undo: boolean;
+  can_redo: boolean;
+  versions: Version[];
   pages: number | null;
-  trim_hints: TrimHint[];
-  exported_path: string | null;
-  /** File name the PDF is saved under, from the resume's name and the company. */
-  export_name: string;
-  error: { kind: string; message: string } | null;
+  messages: Message[];
+  replying: boolean;
+  application: Application | null;
+  posting: string;
+  coverage: { skills: SkillStatus[] } | null;
 }
 
-export interface RunRecord {
+export interface Line {
   id: string;
-  created_at: string;
-  company: string;
-  role: string;
-  provider: string;
-  model: string;
-  status: string;
-  pasted_at_ms: number | null;
-  exported_at_ms: number | null;
-  cost_usd: number;
-  score_before: number | null;
-  score_after: number | null;
+  kind: "bullet" | "skills" | "field";
+  where: string;
+  text: string;
+  latex: boolean;
 }
 
-export interface Application {
-  id: number;
-  run_id: string | null;
-  company: string;
-  role: string;
-  date: string;
-  status: AppStatus;
-  notes: string;
-  /** The posting's link, for roles marked applied from Jobs. */
-  url: string;
+export interface Place {
+  line: Line | null;
+  source_line: number | null;
 }
 
-/** One internship listing from the Simplify or SpeedyApply repo. */
+export interface PagePdf {
+  version: number | null;
+  pdf: Uint8Array | null;
+  pages: number | null;
+  /** What LaTeX says when it refuses the source, and the line it's on. */
+  error: string | null;
+  error_line: number | null;
+}
+
+/** A picture for the model, as base64. */
+export interface Picture {
+  media_type: string;
+  data: string;
+}
+
 export interface Listing {
-  /** The posting's link without tracking parameters. */
   id: string;
   company: string;
   role: string;
@@ -232,34 +133,41 @@ export interface Listing {
   first_seen_at: string;
   /** Only open to Master's or PhD students. */
   advanced_degree: boolean;
-  /** At least one location is in the US. */
   us: boolean;
+  new_grad: boolean;
+  /** When it was posted, to the minute, for the lists that say. */
+  posted_at: string;
+  pay: string;
+  skills: string[];
+  visa: "" | "citizens" | "no" | "yes";
 }
 
 export interface JobsView {
-  /** When both repos were last read, as an ISO time. Null before the first fetch. */
   fetched_at: string | null;
-  /** Repos whose last refresh failed, with the reason. */
+  /** Lists whose last refresh failed, with the reason. */
   errors: Record<string, string>;
   listings: Listing[];
-  /** Listings first seen since the previous visit. */
   new_ids: string[];
-  /** Links already in the tracker. */
-  applied_urls: string[];
+  status_by_url: Record<string, AppStatus>;
+  sources: { id: string; name: string; repo: string }[];
+  my_skills: string[];
 }
 
-export interface JobPosting {
-  ok: boolean;
-  text: string;
-  reason: string;
+export interface FoundJob {
+  company: string;
+  role: string;
+  url: string;
+  posting: string;
 }
 
-export interface Fact {
-  id: string;
+export interface About {
   text: string;
-  question: string | null;
-  bullet_text: string | null;
-  created_at: string;
+  version: number | null;
+  versions: Version[];
+  can_undo: boolean;
+  can_redo: boolean;
+  bring_over: string;
+  starter: string;
 }
 
 export interface Suggestion {
@@ -268,11 +176,8 @@ export interface Suggestion {
   /** Every number, name and skill in it is in the document. */
   supported: boolean;
   reasons: string[];
-  /** The facts bank already has it. */
   duplicate: boolean;
-  /** The bullet, skills line or fact that already says all of it, if any. */
-  covered_by: string | null;
-  covered_in: "resume" | "facts" | null;
+  covered_in: "resume" | "notes" | null;
   covered_text: string | null;
 }
 
@@ -281,13 +186,6 @@ export interface SuggestionResult {
   truncated: boolean;
   suggestions: Suggestion[];
   pdf_links: { url: string; label: string }[];
-}
-
-export interface BaselineEntry {
-  id: number;
-  started_at: string;
-  duration_ms: number;
-  note: string;
 }
 
 export interface KeyStatus {
@@ -300,41 +198,21 @@ export interface AppInfo {
   name: string;
   version: string;
   data_dir: string;
-  has_base_resume: boolean;
+  has_resume: boolean;
+  has_about: boolean;
   tectonic_path: string | null;
 }
 
-export interface OllamaModel {
-  name: string;
-  size_bytes: number;
+/** Whether the Claude desktop app is here and set up to work on these resumes. */
+export interface DesktopStatus {
+  installed: boolean;
+  connected: boolean;
+  outdated: boolean;
+  path: string | null;
 }
 
-export type StepEvent =
-  | { type: "started"; step: string }
-  | { type: "delta"; step: string; text: string }
-  | { type: "finished"; step: string };
-
-export type Settings = Partial<
-  Record<
-    | "provider"
-    | "model.claude_api"
-    | "model.claude_code"
-    | "model.codex"
-    | "model.gemini"
-    | "model.ollama"
-    | "model.demo"
-    | "effort"
-    | "theme"
-    | "export_dir"
-    | "ollama_host"
-    | "path.claude_code"
-    | "path.codex",
-    string
-  >
->;
-
 /** Whether a command-line provider (Claude Code, Codex) is installed and signed in. */
-export interface ClaudeCodeStatus {
+export interface CliStatus {
   installed: boolean;
   signed_in: boolean;
   path: string | null;
@@ -342,9 +220,29 @@ export interface ClaudeCodeStatus {
   auth_method: string | null;
 }
 
-/** Run a command that streams step events, closing its channel when it ends. */
-async function streaming<T>(command: string, args: Record<string, unknown>, onEvent?: (e: StepEvent) => void): Promise<T> {
-  const channel = openChannel<StepEvent>(onEvent);
+export type TurnStatus = "editing" | "fixing" | "compiling" | "reading";
+export type TurnEvent = { type: "text"; text: string } | { type: "status"; status: TurnStatus };
+
+export type SettingKey =
+  | "provider"
+  | "model.claude_api"
+  | "model.claude_code"
+  | "model.codex"
+  | "model.gemini"
+  | "model.ollama"
+  | "model.demo"
+  | "effort"
+  | "theme"
+  | "export_dir"
+  | "one_page"
+  | "ollama_host"
+  | "path.claude_code"
+  | "path.codex";
+export type Settings = Partial<Record<SettingKey, string>>;
+
+/** Run a command that streams events, closing its channel when it ends. */
+async function streaming<T>(command: string, args: Record<string, unknown>, onEvent?: (e: TurnEvent) => void): Promise<T> {
+  const channel = openChannel<TurnEvent>(onEvent);
   try {
     return await call<T>(command, { ...args, onEvent: channel.id });
   } finally {
@@ -352,149 +250,94 @@ async function streaming<T>(command: string, args: Record<string, unknown>, onEv
   }
 }
 
-/** PDFs come back base64-encoded; the mock backend may hand over raw bytes. */
-function toBytes(r: unknown): Uint8Array {
-  if (typeof r === "string") return base64ToBytes(r);
-  if (r instanceof ArrayBuffer) return new Uint8Array(r);
-  if (r instanceof Uint8Array) return r;
-  throw { kind: "bad_pdf", message: "The PDF came back in an unexpected format." };
-}
-
 export const api = {
   appInfo: () => call<AppInfo>("app_info"),
-  changeDataDir: (path: string) => call<AppInfo>("change_data_dir", { path }),
-  showDataDir: () => call<void>("show_data_dir"),
-  /** The base resume and facts bank as a profile for the Tailor Autofill extension. */
-  autofillProfile: () => call<Record<string, unknown>>("autofill_profile"),
-  /** Save that profile as JSON where the person chooses. Null when they cancel. */
-  exportAutofill: () => call<string | null>("export_autofill"),
-  importBaseResume: (path: string) => call<void>("import_base_resume", { path }),
-  compileBase: async () => {
-    const r = await call<{ pdf: string; pages: number; duration_ms: number }>("compile_base");
-    return { ...r, pdf: toBytes(r.pdf) };
+  pulse: () => call<{ stamp: number; replying: string[] }>("pulse"),
+  getSettings: async (): Promise<Settings> => {
+    const pairs = await call<{ key: SettingKey; value: string | null }[]>("get_settings");
+    return Object.fromEntries(pairs.filter((p) => p.value != null).map((p) => [p.key, p.value]));
   },
-  baseResumeInfo: () => call<{ tex: string; bullets: number; sections: string[] }>("base_resume_info"),
-
+  setSetting: (key: SettingKey, value: string) => call<void>("set_setting", { key, value }),
+  spentThisMonth: () => call<number>("spent_this_month"),
   keyStatus: (provider: string) => call<KeyStatus>("key_status", { provider }),
   saveKey: (provider: string, key: string) => call<KeyStatus>("save_key", { provider, key }),
   deleteKey: (provider: string) => call<void>("delete_key", { provider }),
-  ollamaModels: () => call<OllamaModel[]>("ollama_models"),
+  ollamaModels: () => call<{ name: string; size_bytes: number }[]>("ollama_models"),
   geminiModels: () => call<string[]>("gemini_models"),
-  claudeCodeStatus: () => call<ClaudeCodeStatus>("claude_code_status"),
-  codexStatus: () => call<ClaudeCodeStatus>("codex_status"),
+  claudeCodeStatus: () => call<CliStatus>("claude_code_status"),
+  codexStatus: () => call<CliStatus>("codex_status"),
+  changeDataDir: (path: string) => call<AppInfo>("change_data_dir", { path }),
+  showDataDir: () => call<void>("show_data_dir"),
+  desktopStatus: () => call<DesktopStatus>("claude_desktop_status"),
+  connectDesktop: () => call<DesktopStatus>("connect_claude_desktop"),
+  disconnectDesktop: () => call<DesktopStatus>("disconnect_claude_desktop"),
+  openUrl: (url: string) => call<void>("open_url", { url }),
 
-  startRun: (posting: string, company: string, provider: string | null, model: string | null, pastedAtMs: number | null, role = "", postingUrl = "") =>
-    call<RunState>("start_run", { posting, company, provider, model, pastedAtMs, role, postingUrl }),
-  getRun: (runId: string) => call<RunState>("get_run_state", { runId }),
-  updateRunMeta: (runId: string, company: string, role: string) => call<RunState>("update_run_meta", { runId, company, role }),
-  runStep: (runId: string, step: ModelStep, onEvent?: (e: StepEvent) => void) =>
-    streaming<RunState>("run_step", { runId, step }, onEvent),
-  decide: (runId: string, bulletId: string, action: "accept" | "reject" | "reset" | "edit", text?: string) =>
-    call<RunState>("decide", { runId, bulletId, action, text: text ?? null }),
-  toggleRemove: (runId: string, bulletId: string) => call<RunState>("toggle_remove", { runId, bulletId }),
-  addNote: (runId: string, note: string) => call<RunState>("add_note", { runId, note }),
-  runLines: (runId: string) => call<ResumeLine[]>("run_lines", { runId }),
-  editLine: (runId: string, lineId: string, text: string) => call<RunState>("edit_line", { runId, lineId, text }),
-  undoNote: (runId: string) => call<RunState>("undo_note", { runId }),
-  compileRun: async (runId: string) => toBytes(await call<unknown>("compile_run", { runId })),
-  exportRun: (runId: string, dir: string) => call<RunState>("export_run", { runId, dir }),
-  tailoredSource: (runId: string) => call<string>("tailored_source", { runId }),
-
-  listRuns: () => call<RunRecord[]>("list_runs"),
-  deleteRun: (runId: string) => call<void>("delete_run", { runId }),
   listApplications: () => call<Application[]>("list_applications"),
-  addApplication: (company: string, role: string, date: string, status: AppStatus) =>
-    call<number>("add_application", { company, role, date, status }),
-  updateApplication: (application: Application) => call<void>("update_application", { application }),
-  deleteApplication: (id: number) => call<void>("delete_application", { id }),
+  startApplication: (a: { posting?: string; company?: string; role?: string; url?: string; appId?: number }) =>
+    call<Application>("start_application", a),
+  readLink: (url: string) => call<FoundJob>("read_link", { url }),
+  quickAdd: (text: string, images: Picture[]) => call<Application[]>("quick_add", { text, images }),
+  saveListing: (company: string, role: string, url: string) => call<Application>("save_listing", { company, role, url }),
+  openApplication: (appId: number) => call<Application>("open_application", { appId }),
+  updateApplication: (application: Application) => call<Application>("update_application", { application }),
+  updatePosting: (doc: string, posting: string) => call<Workspace>("update_posting", { doc, posting }),
+  markApplied: (company: string, role: string, url: string) => call<Application>("mark_applied", { company, role, url }),
+  addApplication: (company: string, role: string, date: string, status: AppStatus, url: string) =>
+    call<Application>("add_application", { company, role, date, status, url }),
+  deleteApplication: (appId: number) => call<void>("delete_application", { appId }),
+
+  workspace: (doc: string) => call<Workspace>("workspace", { doc }),
+  source: (doc: string) => call<string>("source", { doc }),
+  pagePdf: async (doc: string): Promise<PagePdf> => {
+    const made = await call<Omit<PagePdf, "pdf"> & { pdf: string | null }>("page_pdf", { doc });
+    return { ...made, pdf: made.pdf ? base64ToBytes(made.pdf) : null };
+  },
+  saveSource: (doc: string, text: string) => call<Workspace>("save_source", { doc, text }),
+  locate: (doc: string, clicked: string, above: string) => call<Place>("locate", { doc, clicked, above }),
+  editLine: (doc: string, line: Line, text: string) => call<Workspace>("edit_line", { doc, lineId: line.id, was: line.text, text }),
+  addLine: (doc: string, line: Line, text: string) => call<Workspace>("add_line", { doc, lineId: line.id, text }),
+  undo: (doc: string) => call<Workspace>("undo", { doc }),
+  redo: (doc: string) => call<Workspace>("redo", { doc }),
+  restoreVersion: (doc: string, versionId: number) => call<Workspace>("restore_version", { doc, versionId }),
+  versionChanges: (versionId: number) => call<Change[]>("version_changes", { versionId }),
+  makeMain: (doc: string) => call<Workspace>("make_main", { doc }),
+  importBaseResume: (path: string) => call<AppInfo>("import_base_resume", { path }),
+  exportPdf: (doc: string, dir: string) => call<{ path: string; name: string; pages: number }>("export_pdf", { doc, dir }),
+  handoff: (doc: string) => call<string>("handoff", { doc }),
+
+  sendMessage: (doc: string, text: string, images: Picture[], onEvent?: (e: TurnEvent) => void) =>
+    streaming<Workspace>("send_message", { doc, text, images }, onEvent),
+  stopMessage: (doc: string) => call<void>("stop_message", { doc }),
+  clearChat: (doc: string) => call<Workspace>("clear_chat", { doc }),
+
+  about: () => call<About>("about"),
+  saveAbout: (text: string, label?: string) => call<About>("save_about", label ? { text, label } : { text }),
+  addToAbout: (lines: string[]) => call<About>("add_to_about", { lines }),
+  suggestFromFile: (name: string, data: string) => streaming<SuggestionResult>("suggest_facts_from_file", { name, data }),
+  suggestFromUrl: (url: string) => streaming<SuggestionResult>("suggest_facts_from_url", { url }),
+  exportAutofill: () => call<string | null>("export_autofill"),
 
   jobsOpen: () => call<JobsView>("jobs_open"),
   jobsRefresh: () => call<JobsView>("jobs_refresh"),
-  jobPosting: (url: string) => call<JobPosting>("job_posting", { url }),
-  markApplied: (company: string, role: string, url: string) => call<Application>("mark_applied", { company, role, url }),
-  openUrl: (url: string) => call<void>("open_url", { url }),
-
-  listFacts: () => call<Fact[]>("list_facts"),
-  saveFact: (id: string | null, text: string) => call<Fact[]>("save_fact", { id, text }),
-  deleteFact: (id: string) => call<Fact[]>("delete_fact", { id }),
-  suggestFactsFromFile: (name: string, data: string, onEvent?: (e: StepEvent) => void) =>
-    streaming<SuggestionResult>("suggest_facts_from_file", { name, data }, onEvent),
-  suggestFactsFromUrl: (url: string, onEvent?: (e: StepEvent) => void) =>
-    streaming<SuggestionResult>("suggest_facts_from_url", { url }, onEvent),
-
-  listBaseline: () => call<BaselineEntry[]>("list_baseline"),
-  addBaseline: (durationMs: number, note: string) => call<BaselineEntry[]>("add_baseline", { durationMs, note }),
-  deleteBaseline: (id: number) => call<BaselineEntry[]>("delete_baseline", { id }),
-
-  getSettings: async (): Promise<Settings> => {
-    const pairs = await call<{ key: string; value: string | null }[]>("get_settings");
-    const out: Settings = {};
-    for (const p of pairs) if (p.value != null) out[p.key as keyof Settings] = p.value;
-    return out;
-  },
-  setSetting: (key: keyof Settings, value: string) => call<void>("set_setting", { key, value }),
 };
 
-/** Display names for providers and models. */
-export function providerLabel(p: string): string {
-  const names: Record<string, string> = {
-    claude_api: "Claude API",
-    claude_code: "Claude Code (Pro plan)",
-    codex: "ChatGPT (Codex)",
-    gemini: "Gemini",
-    ollama: "Ollama",
-    demo: "Demo",
-  };
-  return names[p] ?? p;
-}
-
-export function modelLabel(m: string): string {
-  const known: Record<string, string> = {
-    "claude-sonnet-5-5": "Sonnet 5.5",
-    "claude-opus-5-5": "Opus 5.5",
-    demo: "Offline demo",
-    sonnet: "Sonnet (latest)",
-    opus: "Opus (latest)",
-    "gemini-flash-latest": "Flash (latest)",
-    default: "Default model",
-  };
-  return known[m] ?? m;
-}
-
-/** Accepted text per bullet, the same rule as RunState.accepted() in app/bridge.py. */
-export function acceptedTexts(run: RunState): Record<string, string> {
-  const out: Record<string, string> = {};
-  for (const r of run.rewrites) if (run.decisions[r.bullet_id]?.state === "accepted") out[r.bullet_id] = r.new_text;
-  return out;
-}
-
-/** Accepted texts plus removed bullets as "", the same rule as RunState.current() in app/bridge.py. */
-export function currentTexts(run: RunState): Record<string, string> {
-  const out = acceptedTexts(run);
-  for (const id of run.removed) out[id] = "";
-  return out;
-}
-
-/** True when decisions made since the final score mean its numbers no longer describe the resume. */
-export function finalIsStale(run: RunState): boolean {
-  if (!run.final) return false;
-  const now = currentTexts(run);
-  const then = run.final.scored;
-  const keys = new Set([...Object.keys(now), ...Object.keys(then)]);
-  for (const k of keys) if (now[k] !== then[k]) return true;
-  return false;
-}
-
-export function runTotals(run: RunState) {
-  const usage = run.steps.reduce(
-    (u, s) => ({
-      input: u.input + s.usage.input_tokens + s.usage.cache_read_tokens + s.usage.cache_write_tokens,
-      output: u.output + s.usage.output_tokens,
-      cached: u.cached + s.usage.cache_read_tokens,
-    }),
-    { input: 0, output: 0, cached: 0 },
-  );
-  const cost = run.steps.some((s) => s.cost_usd == null) && run.steps.length ? null : run.steps.reduce((c, s) => c + (s.cost_usd ?? 0), 0);
-  const ms = run.steps.reduce((t, s) => t + s.duration_ms, 0);
-  return { ...usage, cost, ms };
+/** The model in use, the way the sidebar and Settings name it. */
+export function modelLabel(settings: Settings): string {
+  const provider = (settings.provider ?? "claude_code") as ProviderId;
+  const model = settings[`model.${provider}` as SettingKey];
+  switch (provider) {
+    case "claude_code":
+      return model === "opus" ? "Claude Opus, on your plan" : "Claude Sonnet, on your plan";
+    case "claude_api":
+      return model === "claude-opus-5-5" ? "Claude Opus 5.5" : "Claude Sonnet 5.5";
+    case "codex":
+      return "ChatGPT, on your plan";
+    case "gemini":
+      return !model || model === "gemini-flash-latest" ? "Gemini Flash" : model;
+    case "ollama":
+      return model || "Ollama";
+    default:
+      return "Offline demo";
+  }
 }

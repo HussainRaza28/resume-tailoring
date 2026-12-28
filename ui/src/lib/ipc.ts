@@ -8,8 +8,9 @@
  * Streaming steps pass a channel id. Python pushes events for that id back into
  * the page by calling `window.__tailorEmit(id, event)`.
  *
- * In a plain browser (screenshots, Playwright) a mock backend is installed in
- * place of the bridge, with fake sample data.
+ * For development and the browser tests, `connectDevBridge` puts the same
+ * object in place and sends each call to tests/bridge_server.py, which runs the
+ * real backend.
  */
 
 export interface CmdError {
@@ -22,7 +23,6 @@ export function isCmdError(e: unknown): e is CmdError {
 }
 
 type Reply = { ok: unknown } | { error: CmdError };
-type Backend = (command: string, args: Record<string, unknown>) => Promise<unknown>;
 
 declare global {
   interface Window {
@@ -31,17 +31,9 @@ declare global {
   }
 }
 
-let mockBackend: Backend | null = null;
-
-/** Use an in-memory backend instead of the Python bridge (browser mode only). */
-export function installMockBackend(backend: Backend) {
-  mockBackend = backend;
-}
-
 /** Run a backend command. Errors are always thrown as `CmdError`. */
 export async function call<T>(command: string, args: Record<string, unknown> = {}): Promise<T> {
   try {
-    if (mockBackend) return (await mockBackend(command, args)) as T;
     const api = window.pywebview?.api;
     if (!api) throw { kind: "no_backend", message: "The app's backend is not connected." } satisfies CmdError;
     const reply = await api.call(command, args);
@@ -69,15 +61,42 @@ export function openChannel<E>(onEvent?: (event: E) => void): { id: string; clos
   return { id, close: () => listeners.delete(id) };
 }
 
-/** Send an event to a channel. The mock backend uses this; Python calls `__tailorEmit` directly. */
-export function emit(channel: unknown, event: unknown) {
-  if (typeof channel === "string") listeners.get(channel)?.(event);
-}
-
 /** PDF bytes arrive base64-encoded. */
 export function base64ToBytes(b64: string): Uint8Array {
   const bin = atob(b64);
   const out = new Uint8Array(bin.length);
   for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
   return out;
+}
+
+/** What the message of any thrown value is. */
+export function errorText(e: unknown): string {
+  return isCmdError(e) ? e.message : String(e);
+}
+
+/**
+ * Stand in for pywebview outside the desktop app. The server answers each call
+ * with one JSON object per line: the streamed events, then the reply.
+ */
+export function connectDevBridge(url: string) {
+  window.pywebview = {
+    api: {
+      call: async (command, args) => {
+        const res = await fetch(url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ command, args }) });
+        const reader = res.body!.pipeThrough(new TextDecoderStream()).getReader();
+        let waiting = "";
+        for (;;) {
+          const { value, done } = await reader.read();
+          if (done) throw { kind: "no_backend", message: "The backend closed the connection." } satisfies CmdError;
+          waiting += value;
+          for (let end = waiting.indexOf("\n"); end !== -1; end = waiting.indexOf("\n")) {
+            const line = JSON.parse(waiting.slice(0, end));
+            waiting = waiting.slice(end + 1);
+            if ("reply" in line) return line.reply;
+            window.__tailorEmit?.(line.channel, line.event);
+          }
+        }
+      },
+    },
+  };
 }

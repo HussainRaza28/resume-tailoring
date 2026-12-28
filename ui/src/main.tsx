@@ -1,8 +1,10 @@
 import React from "react";
 import ReactDOM from "react-dom/client";
 import App from "./App";
-import { ToastProvider } from "./blocks/ToastStack";
-import { inDesktop } from "./lib/platform";
+import { connectDevBridge } from "./lib/ipc";
+import "@fontsource-variable/hanken-grotesk";
+import "@fontsource-variable/jetbrains-mono";
+import "./styles/tokens.css";
 import "./styles/app.css";
 
 /** pywebview adds `window.pywebview.api` a moment after the page loads, then fires this event. */
@@ -12,21 +14,13 @@ function bridgeReady(): Promise<void> {
 }
 
 async function boot() {
-  if (inDesktop) {
-    await bridgeReady();
-    document.documentElement.dataset.backend = "python";
-  } else {
-    // Outside the desktop app (plain browser, screenshots, browser tests) the
-    // backend is replaced by an in-memory mock with fake sample data.
-    const { installMock } = await import("./lib/mock");
-    await installMock();
-    document.documentElement.dataset.backend = "mock";
-  }
+  // In development the page is served over http and talks to `python -m tests.bridge_server`.
+  if (import.meta.env.DEV && !window.pywebview) connectDevBridge("http://127.0.0.1:4174/call");
+  await bridgeReady();
+  document.documentElement.dataset.backend = "python";
   ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
     <React.StrictMode>
-      <ToastProvider>
-        <App />
-      </ToastProvider>
+      <App />
     </React.StrictMode>,
   );
 }
