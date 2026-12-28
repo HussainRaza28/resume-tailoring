@@ -72,7 +72,7 @@ jobs:
           npm test
       - name: Build the single-file interface
         run: npm run build
-      - name: Browser tests (mock backend and the real Python bridge)
+      - name: Browser tests on the real Python backend
         run: |
           npx playwright install --with-deps chromium
           npm run e2e
@@ -156,6 +156,7 @@ jobs:
         run: |
           dist/Tailor.app/Contents/MacOS/Tailor --self-test selftest.json || { cat selftest.json; exit 1; }
           cat selftest.json
+          uv run python packaging/check_connection.py dist/Tailor.app/Contents/MacOS/Tailor
       - name: Make the disk image
         if: runner.os == 'macOS'
         run: |
@@ -168,6 +169,7 @@ jobs:
         run: |
           dist/Tailor/Tailor.exe --self-test selftest.json || { cat selftest.json; exit 1; }
           cat selftest.json
+          uv run python packaging/check_connection.py dist/Tailor/Tailor.exe
       - name: Show the self-test report
         if: failure()
         run: cat selftest.json || echo "No self-test report was written."
