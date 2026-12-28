@@ -1,7 +1,7 @@
 """Read and edit a resume written with the Jake's Resume LaTeX template.
 
-The parser finds the *slots* in the document. A slot is a piece of text the app
-is allowed to change:
+The parser finds the *slots* in the document: the pieces of text the template
+puts on the page. Clicking one on the page edits it in place.
 
 * the argument of every ``\\resumeItem{...}`` (a bullet)
 * each argument of ``\\resumeSubheading{..}{..}{..}{..}`` and
@@ -12,17 +12,18 @@ Everything else (preamble, layout, header links, section order) is the
 *skeleton*. ``verify_preserved`` checks that an edited file has exactly the
 same skeleton, byte for byte.
 
-Slot text goes to the models and the UI as plain text (``tex_to_plain``) and
-comes back through ``plain_to_tex``, which escapes every special character.
-That is why model output can never add a LaTeX command.
+Slot text goes to the page as plain text (``tex_to_plain``) and comes back
+through ``plain_to_tex``, which escapes every special character, so typing "R&D"
+in a bullet just works. Anything else in the file, layout included, is changed
+in its source (``edits.py``).
 
 Positions are Python string indexes (characters), not bytes.
 """
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
-from typing import Annotated, Literal, Union
 
 from pydantic import BaseModel, Field
 
@@ -69,23 +70,13 @@ class Entry(BaseModel):
 class SetText(BaseModel):
     """Replace a slot with plain text. It is escaped when written."""
 
-    op: Literal["set_text"] = "set_text"
     slot: str
     text: str
-
-
-class SetRaw(BaseModel):
-    """Replace a slot with LaTeX the user typed. Braces must balance."""
-
-    op: Literal["set_raw"] = "set_raw"
-    slot: str
-    tex: str
 
 
 class Remove(BaseModel):
     """Remove a bullet's whole \\resumeItem{...} line."""
 
-    op: Literal["remove"] = "remove"
     slot: str
 
 
@@ -95,20 +86,8 @@ class AddBullet(BaseModel):
     The text is plain and escaped when written, like SetText.
     """
 
-    op: Literal["add_bullet"] = "add_bullet"
     slot: str
     text: str
-
-
-class ReorderSkills(BaseModel):
-    """Reorder a skills line. It must hold exactly the same skills."""
-
-    op: Literal["reorder_skills"] = "reorder_skills"
-    slot: str
-    items: list[str]
-
-
-Edit = Annotated[Union[SetText, SetRaw, Remove, ReorderSkills, AddBullet], Field(discriminator="op")]
 
 
 def read_tex(path: Path | str) -> str:
@@ -160,33 +139,6 @@ class WrongKind(TexError):
     def __init__(self, slot: str) -> None:
         self.slot = slot
         super().__init__(f"slot {slot} cannot be changed that way")
-
-
-class SkillsMismatch(TexError):
-    code = "skills_mismatch"
-
-    def __init__(self, slot: str) -> None:
-        self.slot = slot
-        super().__init__(f"skills reorder for {slot} must use exactly the listed skills")
-
-
-class BadRaw(TexError):
-    code = "bad_raw"
-
-    def __init__(self, slot: str) -> None:
-        self.slot = slot
-        super().__init__(f"edited text for {slot} has unbalanced braces")
-
-
-class ForbiddenCommand(TexError):
-    code = "forbidden_command"
-
-    def __init__(self, slot: str, command: str) -> None:
-        self.slot = slot
-        self.command = command
-        super().__init__(
-            f"edited text for {slot} uses \\{command}, which is not allowed inside a bullet or heading"
-        )
 
 
 class SkeletonChanged(TexError):
@@ -468,7 +420,7 @@ class TexDoc:
 
     # -- editing ------------------------------------------------------------
 
-    def apply(self, edits: list[SetText | SetRaw | Remove | ReorderSkills | AddBullet]) -> str:
+    def apply(self, edits: list[SetText | Remove | AddBullet]) -> str:
         """Apply edits and return the new source.
 
         The result is checked with ``verify_preserved`` before it is returned, so a
@@ -487,14 +439,6 @@ class TexDoc:
                 if edit.text.strip() == current.strip():
                     continue  # keep the original bytes when the text didn't change
                 replacements.append((slot.start, slot.end, plain_to_tex(edit.text.strip())))
-
-            elif isinstance(edit, SetRaw):
-                if not braces_balanced(edit.tex):
-                    raise BadRaw(slot.id)
-                command = forbidden_command(edit.tex)
-                if command is not None:
-                    raise ForbiddenCommand(slot.id, command)
-                replacements.append((slot.start, slot.end, edit.tex))
 
             elif isinstance(edit, Remove):
                 if slot.line is None:
@@ -518,10 +462,6 @@ class TexDoc:
                 # Zero-width: inserted after the bullet's line, before anything that follows it.
                 replacements.append((line_end, line_end, line))
 
-            elif isinstance(edit, ReorderSkills):
-                if slot.kind != SKILLS_LINE:
-                    raise WrongKind(slot.id)
-                replacements.append((slot.start, slot.end, self._reordered_skills(slot, edit.items)))
 
         out = self.src
         # Replace from the end of the file backwards so earlier positions stay valid. An insertion
@@ -536,19 +476,6 @@ class TexDoc:
         if added and len(TexDoc.parse(out).bullets()) != len(self.bullets()) - len([r for r in removed if self.slot(r) and self.slot(r).kind == BULLET]) + len(added):
             raise SkeletonChanged("an added bullet didn't come out as one bullet")
         return out
-
-    def _reordered_skills(self, slot: Slot, items: list[str]) -> str:
-        current = split_skills(self.src[slot.start : slot.end])
-        wanted = [plain_to_tex(item.strip()) for item in items]
-        if sorted(current) == sorted(wanted):
-            return ", ".join(wanted)
-        # The UI sends plain text, so "R&D" has to match the file's "R\&D".
-        # Compare in plain text, then write each skill back in its original spelling.
-        current_plain = [tex_to_plain(c) or c for c in current]
-        items_plain = [item.strip() for item in items]
-        if sorted(current_plain) != sorted(items_plain):
-            raise SkillsMismatch(slot.id)
-        return ", ".join(current[current_plain.index(item)] for item in items_plain)
 
 
 def verify_preserved(original: TexDoc, edited: str, removed: set[str]) -> None:
@@ -567,45 +494,9 @@ def verify_preserved(original: TexDoc, edited: str, removed: set[str]) -> None:
         raise SkeletonChanged("section titles or order changed")
 
 
-# Inline commands a hand-edited slot may use. Anything else (sections, list
-# items, spacing, font sizes, reading files) could change the layout.
-ALLOWED_INLINE = (
-    "textbf",
-    "emph",
-    "textit",
-    "underline",
-    "href",
-    "sim",
-    "textbackslash",
-    "textless",
-    "textgreater",
-)
-
-
-def forbidden_command(tex: str) -> str | None:
-    """The first command in ``tex`` that isn't on the allowlist, or None."""
-    for i, c in enumerate(tex):
-        if c != "\\" or is_escaped(tex, i):
-            continue
-        found = control_word(tex, i)
-        if found is not None:
-            if found[0] not in ALLOWED_INLINE:
-                return found[0]
-        elif tex[i + 1 : i + 2] == "\\":
-            return "\\"  # a forced line break
-    return None
-
-
-def braces_balanced(s: str) -> bool:
-    depth = 0
-    for i, c in enumerate(s):
-        if c == "{" and not is_escaped(s, i):
-            depth += 1
-        elif c == "}" and not is_escaped(s, i):
-            depth -= 1
-            if depth < 0:
-                return False
-    return depth == 0
+def strip_bold(text: str) -> str:
+    """Text without its ``**bold**`` marks."""
+    return re.sub(r"\*\*(.+?)\*\*", r"\1", text)
 
 
 # ---------------------------------------------------------------------------

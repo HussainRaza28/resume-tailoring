@@ -116,7 +116,7 @@ def test_count_pages():
             writer.add_blank_page(width=612, height=792)
         buf = io.BytesIO()
         writer.write(buf)
-        assert count_pages(buf.getvalue()) == pages
+        assert count_pages(buf.getvalue())[0] == pages
 
 
 def test_missing_tectonic(tmp_path):
@@ -126,7 +126,7 @@ def test_missing_tectonic(tmp_path):
 
 def test_resume_is_passed_unchanged_next_to_the_wrapper(fake_tectonic):
     out = compile_tex(SAMPLE, fake_tectonic)
-    assert out.pages == 1 and out.is_one_page
+    assert out.pages == 1
     [run] = Path(os.environ["FAKE_SHARED"]).glob("run-*")
     assert (run / "resume.tex").read_bytes() == SAMPLE.encode("utf-8")
     assert (run / "tailor_main.tex").read_text(encoding="utf-8") == WRAPPER
@@ -167,7 +167,7 @@ def test_compiles_never_overlap(fake_tectonic):
 def test_sample_compiles_to_one_page(tectonic):
     out = compile_tex(SAMPLE, tectonic)
     assert out.pages == 1
-    assert out.is_one_page
+    assert out.overflow_lines == 0
     assert out.pdf.startswith(b"%PDF")
 
 
@@ -189,7 +189,7 @@ def test_longer_than_one_page_is_flagged(tectonic):
     edits = [SetText(slot=s.id, text=long_text) for s in doc.bullets_in(["experience", "projects"])]
     out = compile_tex(doc.apply(edits), tectonic)
     assert out.pages > 1
-    assert not out.is_one_page
+    assert out.overflow_lines > 10, "the text on the second page is counted"
 
 
 @pytest.mark.tectonic

@@ -84,10 +84,8 @@ class CompileOutput:
     pdf: bytes
     pages: int
     duration_ms: int
-
-    @property
-    def is_one_page(self) -> bool:
-        return self.pages == 1
+    # Lines of text after the first page.
+    overflow_lines: int = 0
 
 
 def binary_name() -> str:
@@ -128,9 +126,12 @@ def find_tectonic(configured: Path | None = None) -> Path | None:
     return next((p for p in candidates if p.is_file()), None)
 
 
-def count_pages(pdf: bytes) -> int:
+def count_pages(pdf: bytes) -> tuple[int, int]:
+    """The number of pages, and how many lines of text are on the pages after the first."""
     try:
-        return len(PdfReader(io.BytesIO(pdf)).pages)
+        pages = PdfReader(io.BytesIO(pdf)).pages
+        extra = sum(sum(1 for line in (p.extract_text() or "").splitlines() if line.strip()) for p in pages[1:])
+        return len(pages), extra
     except Exception as e:  # pypdf raises several error types for broken files
         raise BadPdf(str(e)) from e
 
@@ -201,4 +202,5 @@ def compile_tex(tex: str, tectonic: Path | None = None) -> CompileOutput:
             raise CompileFailed(summarize_log(log), log)
         pdf = pdf_path.read_bytes()
 
-    return CompileOutput(pdf=pdf, pages=count_pages(pdf), duration_ms=duration_ms)
+    pages, overflow = count_pages(pdf)
+    return CompileOutput(pdf=pdf, pages=pages, duration_ms=duration_ms, overflow_lines=overflow)
