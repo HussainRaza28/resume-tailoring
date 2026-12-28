@@ -8,10 +8,10 @@ from pathlib import Path
 import pytest
 from docx import Document
 
-from app.bridge import Backend, Bridge
+from app.backend import Backend
+from app.bridge import Bridge
 from app.core.db import Db
 from app.core.fact_import import MAX_CHARS, covered_by, known_sources, suggest_facts
-from app.core.facts import FactsBank
 from app.core.tex import TexDoc
 from app.core.secrets import MemoryStore
 from app.importers.files import ReadError, extract_text
@@ -139,7 +139,7 @@ def test_suggestions_are_checked_against_the_document():
         "TrailMap is used by 400 members of the hiking club",
         "Budget Bot reads CSV exports from 3 banks using Rust",
     ))
-    result = suggest_facts(p, "notes.txt", NOTES, FactsBank())
+    result = suggest_facts(p, "notes.txt", NOTES, [])
     supported = {s.text: s.supported for s in result.suggestions}
     assert supported["TrailMap is used by 140 members of the hiking club"] is True
     assert supported["TrailMap is used by 400 members of the hiking club"] is False
@@ -148,21 +148,20 @@ def test_suggestions_are_checked_against_the_document():
 
 
 def test_known_facts_are_marked_and_repeats_dropped():
-    bank = FactsBank()
-    bank.add("TrailMap is used by 140 members of the hiking club")
+    notes = ["TrailMap is used by 140 members of the hiking club"]
     p = FakeProvider().reply("suggest_facts", reply(
         "TrailMap is used by 140 members of the hiking club",
         "Budget Bot reads CSV exports from 3 banks",
         "Budget Bot  reads CSV exports from 3 banks",
     ))
-    result = suggest_facts(p, "notes.txt", NOTES, bank)
+    result = suggest_facts(p, "notes.txt", NOTES, notes)
     assert [s.duplicate for s in result.suggestions] == [True, False]
     assert "TrailMap is used by 140 members" in p.calls[0].context, "saved facts are sent so they aren't repeated"
 
 
 def test_long_documents_are_cut_and_say_so():
     p = FakeProvider().reply("suggest_facts", reply())
-    result = suggest_facts(p, "big.txt", "x " * MAX_CHARS, FactsBank())
+    result = suggest_facts(p, "big.txt", "x " * MAX_CHARS, [])
     assert result.truncated is True
     assert len(p.calls[0].user) < MAX_CHARS + 2000
 
@@ -171,7 +170,7 @@ def test_long_documents_are_cut_and_say_so():
 
 
 def test_a_fact_the_resume_already_states_is_covered_by_that_bullet():
-    known = known_sources(TexDoc.parse(SAMPLE_TEX), FactsBank())
+    known = known_sources(TexDoc.parse(SAMPLE_TEX), [])
     # The bullet says 140 members of the university hiking club, and "TrailMap" is its project heading.
     found = covered_by("TrailMap had 140 users from the university hiking club", known)
     assert found is not None and found[0] == "b8" and found[1] == "resume"
@@ -179,7 +178,7 @@ def test_a_fact_the_resume_already_states_is_covered_by_that_bullet():
 
 
 def test_a_fact_with_anything_new_is_not_covered():
-    known = known_sources(TexDoc.parse(SAMPLE_TEX), FactsBank())
+    known = known_sources(TexDoc.parse(SAMPLE_TEX), [])
     assert covered_by("TrailMap had 400 users from the university hiking club", known) is None, "a new number"
     assert covered_by("Used Redis to cache route lookups at Northwind", known) is None, "a new skill"
     assert covered_by("Budget Bot has 25 weekly users", known) is None
@@ -187,30 +186,28 @@ def test_a_fact_with_anything_new_is_not_covered():
     assert covered_by("Enjoys hiking", known) is None
 
 
-def test_a_fact_the_facts_bank_already_states_is_covered_by_that_fact():
-    bank = FactsBank()
-    fid = bank.add("Used Redis to cache route lookups at Northwind Logistics")
-    found = covered_by("Cached route lookups in Redis at Northwind Logistics", known_sources(None, bank))
-    assert found == (fid, "facts", "Used Redis to cache route lookups at Northwind Logistics")
+def test_a_fact_the_notes_already_state_is_covered_by_that_note():
+    notes = ["Used Redis to cache route lookups at Northwind Logistics"]
+    found = covered_by("Cached route lookups in Redis at Northwind Logistics", known_sources(None, notes))
+    assert found == ("n1", "notes", "Used Redis to cache route lookups at Northwind Logistics")
 
 
 def test_suggestions_say_what_already_covers_them():
-    bank = FactsBank()
-    bank.add("Used Redis to cache route lookups at Northwind Logistics")
+    notes = ["Used Redis to cache route lookups at Northwind Logistics"]
     p = FakeProvider().reply("suggest_facts", reply(
         "TrailMap is used by 140 members of the hiking club",
         "Budget Bot reads CSV exports from 3 banks",
         "Budget Bot has 25 weekly users",
         "Used Redis to cache route lookups at Northwind Logistics",
     ))
-    notes = NOTES + "Budget Bot has 25 weekly users. Used Redis to cache route lookups at Northwind Logistics.\n"
-    result = suggest_facts(p, "notes.txt", notes, bank, resume=TexDoc.parse(SAMPLE_TEX))
-    cover = {s.text: (s.covered_by, s.covered_in) for s in result.suggestions}
-    assert cover["TrailMap is used by 140 members of the hiking club"] == ("b8", "resume")
-    assert cover["Budget Bot reads CSV exports from 3 banks"] == ("b11", "resume")
-    assert cover["Budget Bot has 25 weekly users"] == (None, None)
-    assert cover["Used Redis to cache route lookups at Northwind Logistics"] == ("f1", "facts")
-    covered = next(s for s in result.suggestions if s.covered_by == "b8")
+    document = NOTES + "Budget Bot has 25 weekly users. Used Redis to cache route lookups at Northwind Logistics.\n"
+    result = suggest_facts(p, "notes.txt", document, notes, resume=TexDoc.parse(SAMPLE_TEX))
+    cover = {s.text: s.covered_in for s in result.suggestions}
+    assert cover["TrailMap is used by 140 members of the hiking club"] == "resume"
+    assert cover["Budget Bot reads CSV exports from 3 banks"] == "resume"
+    assert cover["Budget Bot has 25 weekly users"] is None
+    assert cover["Used Redis to cache route lookups at Northwind Logistics"] == "notes"
+    covered = next(s for s in result.suggestions if s.covered_in == "resume")
     assert "140 members of the university hiking club" in covered.covered_text
     request = p.calls[0]
     assert "<resume>" in request.context and "used by 140 members" in request.context
@@ -236,7 +233,7 @@ def test_file_import_suggests_but_saves_nothing(bridge):
     texts = [s["text"] for s in out["ok"]["suggestions"]]
     assert "TrailMap is used by 140 members of the hiking club" in texts
     assert all(s["supported"] for s in out["ok"]["suggestions"])
-    assert bridge.call("list_facts", {})["ok"] == [], "nothing is saved until the user accepts"
+    assert bridge.call("about", {})["ok"]["text"] == "", "nothing is saved until the user accepts"
 
 
 def test_file_import_checks_against_the_base_resume(bridge, tmp_path):
@@ -245,8 +242,8 @@ def test_file_import_checks_against_the_base_resume(bridge, tmp_path):
     assert "ok" in bridge.call("import_base_resume", {"path": str(tex)})
     data = base64.b64encode(NOTES.encode()).decode()
     out = bridge.call("suggest_facts_from_file", {"name": "notes.txt", "data": data})["ok"]
-    cover = {s["text"]: s["covered_by"] for s in out["suggestions"]}
-    assert cover["TrailMap is used by 140 members of the hiking club"] == "b8"
+    cover = {s["text"]: s["covered_in"] for s in out["suggestions"]}
+    assert cover["TrailMap is used by 140 members of the hiking club"] == "resume"
 
 
 def test_bad_file_reports_its_reason(bridge):

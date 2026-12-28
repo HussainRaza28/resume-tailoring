@@ -1,16 +1,22 @@
-"""Tests for the bridge: the commands the interface calls, end to end with the Demo provider."""
+"""The commands the interface calls, end to end with the Demo provider."""
 
 import base64
 import json
 import os
+import threading
+from datetime import date, timedelta
 from pathlib import Path
 
 import pytest
 
-from app.bridge import Backend, Bridge, guess_company, snake_case, window_emitter
-from app.core.compile import find_tectonic
+from app.backend import Backend, guess_company, guess_role
+from app.bridge import COMMANDS, Bridge, snake_case, window_emitter
+from app.core import compile as compiler
+from app.core.compile import CompileOutput, find_tectonic
 from app.core.db import Db
 from app.core.secrets import MemoryStore
+from app.providers.base import BadKey
+from tests.fake_provider import FakeProvider
 
 FIXTURES = Path(__file__).parent / "fixtures"
 SAMPLE = FIXTURES / "sample_resume.tex"
@@ -46,406 +52,372 @@ def h(tmp_path):
 
 
 @pytest.fixture
-def ready(h):
-    """A bridge with the sample resume imported and the Demo provider selected."""
+def ready(h, monkeypatch):
+    """A bridge with the sample resume and the Demo provider, and a stand-in for LaTeX that always makes one page."""
+    monkeypatch.setattr(compiler, "find_tectonic", lambda: Path("tectonic"))
+    monkeypatch.setattr(compiler, "compile_tex", lambda tex, _t: CompileOutput(pdf=b"%PDF " + tex.encode(), pages=1, duration_ms=1))
     h.ok("import_base_resume", path=str(SAMPLE))
     h.ok("set_setting", key="provider", value="demo")
     return h
 
 
+def use(h, provider, monkeypatch):
+    monkeypatch.setattr(h.backend, "_provider", lambda: provider)
+    return provider
+
+
+# -- the bridge itself ------------------------------------------------------------
+
+
 def test_only_listed_commands_run(h):
-    assert h.err("_get_run", runId="x")["kind"] == "invalid"
+    assert h.err("_provider")["kind"] == "invalid"
     assert h.err("__init__")["kind"] == "invalid"
     assert [n for n in dir(h.bridge) if not n.startswith("_")] == ["call"], "only call() is reachable from the page"
+    assert all(callable(getattr(Backend, name)) for name in COMMANDS)
+    assert "edit_document" not in COMMANDS, "that one is for a connected chat"
 
 
 def test_argument_names_are_converted():
-    assert snake_case("runId") == "run_id"
-    assert snake_case("pastedAtMs") == "pasted_at_ms"
-    assert snake_case("id") == "item_id"
-
-
-def test_app_info_and_base_resume(h):
-    info = h.ok("app_info")
-    assert info["has_base_resume"] is False and info["name"] == "Tailor"
-    assert h.err("base_resume_info")["kind"] == "no_base_resume"
-    h.ok("import_base_resume", path=str(SAMPLE))
-    assert h.ok("app_info")["has_base_resume"] is True
-    assert h.ok("base_resume_info")["bullets"] == 11
-    copied = Path(h.ok("app_info")["data_dir"]) / "base_resume.tex"
-    assert copied.read_bytes() == SAMPLE.read_bytes(), "the base resume is copied byte for byte"
-
-
-def test_windows_line_endings_are_kept(h, tmp_path):
-    crlf = tmp_path / "windows.tex"
-    crlf.write_bytes(SAMPLE.read_bytes().replace(b"\r\n", b"\n").replace(b"\n", b"\r\n"))
-    h.ok("import_base_resume", path=str(crlf))
-    copied = Path(h.ok("app_info")["data_dir"]) / "base_resume.tex"
-    assert copied.read_bytes() == crlf.read_bytes()
-    h.ok("set_setting", key="provider", value="demo")
-    run = h.ok("start_run", posting=POSTING)
-    run = h.ok("run_step", runId=run["id"], step="rewrite")
-    run = h.ok("decide", runId=run["id"], bulletId="b5", action="accept")
-    source = h.ok("tailored_source", runId=run["id"])
-    assert "\r\n" in source and "\n" not in source.replace("\r\n", ""), "every line still ends in CRLF"
-    assert "Worked alongside the team" in source
-
-
-def test_import_refuses_non_latex(h, tmp_path):
-    other = tmp_path / "notes.txt"
-    other.write_text("just text")
-    assert h.err("import_base_resume", path=str(other))["kind"] == "invalid"
-    assert h.err("import_base_resume", path=str(tmp_path / "missing.tex"))["kind"] == "io"
-
-
-def test_keys_are_masked_and_validated(h):
-    assert h.ok("key_status", provider="claude_api") == {"provider": "claude_api", "saved": False, "masked": None}
-    status = h.ok("save_key", provider="claude_api", key="  sk-ant-api03-abcdefghijkl  ")
-    assert status == {"provider": "claude_api", "saved": True, "masked": "sk-ant…ijkl"}
-    assert h.secrets.get("anthropic_api_key") == "sk-ant-api03-abcdefghijkl"
-    assert h.err("save_key", provider="claude_api", key="  ")["kind"] == "invalid"
-    assert h.err("key_status", provider="ollama")["kind"] == "invalid"
-    h.ok("delete_key", provider="claude_api")
-    assert h.ok("key_status", provider="claude_api")["saved"] is False
-
-
-def test_missing_key_is_reported_when_a_step_runs(ready):
-    ready.ok("set_setting", key="provider", value="claude_api")
-    run = ready.ok("start_run", posting=POSTING)
-    assert ready.err("run_step", runId=run["id"], step="score")["kind"] == "missing_key"
-
-
-def test_settings_are_limited_to_known_keys(h):
-    h.ok("set_setting", key="theme", value="light")
-    assert {"key": "theme", "value": "light"} in h.ok("get_settings")
-    assert h.err("set_setting", key="anthropic_api_key", value="x")["kind"] == "invalid"
-
-
-def test_start_run_needs_a_posting_and_a_resume(h):
-    assert h.err("start_run", posting="too short")["kind"] == "invalid"
-    assert h.err("start_run", posting=POSTING)["kind"] == "no_base_resume"
-
-
-def test_whole_flow_with_the_demo_provider(ready):
-    run = ready.ok("start_run", posting=POSTING, pastedAtMs=123, postingUrl="https://jobs.example.com/1")
-    assert run["provider"] == "demo" and run["pasted_at_ms"] == 123
-    assert run["posting_url"] == "https://jobs.example.com/1"
-    assert run["export_name"].startswith("Jordan_Sample_Resume")
-    assert run["coverage_before"] is not None
-
-    run = ready.ok("run_step", runId=run["id"], step="score", onEvent="ch1")
-    assert len(run["score"]["red_flags"]) == 3 and run["score"]["ats"] > 0
-    kinds = [e["type"] for c, e in ready.events if c == "ch1"]
-    assert kinds[0] == "started" and kinds[-1] == "finished" and "delta" in kinds
-
-    run = ready.ok("run_step", runId=run["id"], step="rewrite", onEvent="ch2")
-    changed = [r for r in run["rewrites"] if r["status"] != "unchanged"]
-    assert len(changed) == 2 and all(r["status"] == "ok" for r in changed)
-    bullet = changed[0]["bullet_id"]
-
-    run = ready.ok("decide", runId=run["id"], bulletId=bullet, action="accept")
-    assert run["decisions"][bullet] == {"state": "accepted", "origin": "rewrite"}
-
-    run = ready.ok("run_step", runId=run["id"], step="rescore", onEvent="ch3")
-    final = run["final"]
-    assert final["after"] > final["before"]
-    assert final["scored"] == {bullet: changed[0]["new_text"]}
-    assert [s["step"] for s in run["steps"]] == ["score", "rewrite", "rescore"]
-    assert all(s["cost_usd"] == 0.0 for s in run["steps"])
-
-    record = ready.ok("list_runs")[0]
-    assert record["id"] == run["id"]
-    assert (record["score_before"], record["score_after"]) == (final["before"], final["after"])
-    assert len(ready.db.step_logs(run["id"])) == 3
-
-    source = ready.ok("tailored_source", runId=run["id"])
-    assert changed[0]["new_text"].replace("&", "\\&") in source
-
-
-def test_score_runs_on_sonnet_even_when_opus_is_chosen(ready, monkeypatch):
-    used = []
-    real = ready.backend._provider
-
-    def spy(provider, model):
-        used.append((provider, model))
-        return real("demo", "demo")
-
-    monkeypatch.setattr(ready.backend, "_provider", spy)
-    run = ready.ok("start_run", posting=POSTING, provider="claude_api", model="claude-opus-5-5")
-    ready.ok("run_step", runId=run["id"], step="score")
-    ready.ok("run_step", runId=run["id"], step="rewrite")
-    assert used == [("claude_api", "claude-sonnet-5-5"), ("claude_api", "claude-opus-5-5")]
-
-
-def test_state_survives_a_restart(ready, tmp_path):
-    run = ready.ok("start_run", posting=POSTING)
-    run = ready.ok("run_step", runId=run["id"], step="score")
-    ready.backend.runs.clear()  # as if the app had been closed and opened again
-    again = ready.ok("get_run_state", runId=run["id"])
-    assert again["score"] == run["score"]
-
-
-def test_a_new_rewrite_clears_the_old_final_score(ready):
-    run = ready.ok("start_run", posting=POSTING)
-    run = ready.ok("run_step", runId=run["id"], step="rewrite")
-    run = ready.ok("run_step", runId=run["id"], step="rescore")
-    assert run["final"] is not None
-    run = ready.ok("run_step", runId=run["id"], step="rewrite")
-    assert run["final"] is None
-
-
-def test_the_note_becomes_facts_the_rewrite_and_checker_use(ready):
-    run = ready.ok("start_run", posting=POSTING)
-    note = "TrailMap also has 12 trail guides using it. ok\nI used Redis to cache route lookups at Northwind Logistics."
-    run = ready.ok("add_note", runId=run["id"], note=note)
-    facts = ready.ok("list_facts")
-    assert [f["text"] for f in facts] == [
-        "TrailMap also has 12 trail guides using it", "I used Redis to cache route lookups at Northwind Logistics"]
-    assert run["note_fact_ids"] == [f["id"] for f in facts]
-    # Redis is now a skill the person has, so coverage counts it.
-    assert any(s["skill"] == "Redis" and s["have"] for s in run["coverage_before"]["skills"])
-
-    # The rewrite is sent the note's facts, and the checker accepts a rewrite that cites one.
-    rid = run["id"]
-    ready.ok("run_step", runId=rid, step="rewrite")
-    from app.core.schemas import Proposal
-
-    ctx = ready.backend._run_context(rid)
-    bank = ready.backend._facts()
-    text = "Built a web app for logging hikes on an interactive map, used by 140 members and 12 trail guides"
-    fid = facts[0]["id"]
-    assert ctx.check(Proposal(bullet_id="b8", new_text=text, sources=["b8", fid], why=""), bank).status == "ok"
-
-
-def test_undoing_the_note_removes_its_facts_and_rechecks_rewrites_that_used_them(ready):
-    ready.ok("save_fact", id=None, text="Mentored 3 new interns on the routing team")
-    run = ready.ok("start_run", posting=POSTING)
-    rid = run["id"]
-    run = ready.ok("add_note", runId=rid, note="TrailMap also has 12 trail guides using it. Mentored 3 new interns on the routing team.")
-    assert len(run["note_fact_ids"]) == 1, "a fact saved before the note isn't counted as the note's"
-    fid = run["note_fact_ids"][0]
-    run = ready.ok("run_step", runId=rid, step="rewrite")
-
-    # Pretend the rewrite used the note's fact for b8, and the user accepted it.
-    from app.core.schemas import Proposal
-
-    backend = ready.backend
-    ctx = backend._run_context(rid)
-    text = "Built a web app for logging hikes on an interactive map, used by 140 members and 12 trail guides"
-    checked = ctx.check(Proposal(bullet_id="b8", new_text=text, sources=["b8", fid], why=""), backend._facts())
-    assert checked.status == "ok"
-
-    def use_fact(r):
-        r.rewrites = [checked if x.bullet_id == "b8" else x for x in r.rewrites]
-
-    backend._change_run(rid, use_fact)
-    ready.ok("decide", runId=rid, bulletId="b8", action="accept")
-
-    run = ready.ok("undo_note", runId=rid)
-    assert run["note_fact_ids"] == []
-    assert [f["text"] for f in ready.ok("list_facts")] == ["Mentored 3 new interns on the routing team"]
-    b8 = next(r for r in run["rewrites"] if r["bullet_id"] == "b8")
-    assert b8["status"] == "blocked" and any("12" in reason for reason in b8["reasons"])
-    assert run["decisions"]["b8"]["state"] == "pending", "an accepted rewrite that lost its fact goes back to undecided"
-
-
-def test_runs_saved_by_earlier_versions_still_load():
-    from app.bridge import RunState
-
-    first = {
-        "id": "r1", "created_at": "2026-11-01T00:00:00+00:00", "posting": "p", "provider": "demo", "model": "demo",
-        "red_flags": {"company": "Acme", "role": "Intern", "red_flags": [{"flag": "f", "why": "w", "section": "s"}]},
-        "review_before": {"score": 58, "verdict": "before", "skipped_sections": []},
-        "review_after": {"score": 54, "verdict": "after", "skipped_sections": []},
-    }
-    run = RunState.model_validate(first)
-    assert run.score.company == "Acme" and run.score.red_flags[0].flag == "f" and run.score.ats == 58
-    assert (run.final.before, run.final.after) == (58, 54)
-
-    second = {
-        "id": "r2", "created_at": "2026-11-14T00:00:00+00:00", "posting": "p", "provider": "demo", "model": "demo",
-        "diagnosis": {"company": "Acme", "role": "Intern", "score": {"ats": 61, "hiring_manager": 54, "overall": 58},
-                      "verdict": "v", "red_flags": [{"flag": "f", "why": "w", "section": "s"}],
-                      "skipped_sections": [], "missing_keywords": []},
-        "rescore": {"base": {"ats": 60, "hiring_manager": 56, "overall": 58},
-                    "tailored": {"ats": 70, "hiring_manager": 66, "overall": 68}, "verdict": "", "changes": [],
-                    "scored": {"b2": "x"}},
-        "rewrites": [],
-    }
-    run = RunState.model_validate(second)
-    assert run.score.ats == 61 and (run.final.before, run.final.after, run.final.scored) == (60, 70, {"b2": "x"})
-
-
-def test_the_persons_own_edit_is_never_blocked(ready):
-    run = ready.ok("start_run", posting=POSTING)
-    run = ready.ok("run_step", runId=run["id"], step="rewrite")
-    # A number no source has: the person typed it, so it's theirs to put on their resume.
-    run = ready.ok("decide", runId=run["id"], bulletId="b2", action="edit",
-                   text="Cut mapping API calls 90% with a Python service")
-    b2 = next(r for r in run["rewrites"] if r["bullet_id"] == "b2")
-    assert b2["status"] == "ok" and b2["reasons"] == []
-    assert run["decisions"]["b2"]["state"] == "accepted"
-
-
-def test_a_rewrite_that_needs_your_ok_can_be_accepted(ready):
-    from app.core.pipeline import Context
-    from app.core.schemas import Proposal
-
-    run = ready.ok("start_run", posting=POSTING)
-    rid = run["id"]
-    ready.ok("run_step", runId=rid, step="rewrite")
-    # Put a model rewrite the checks flag into the run, as the model would have proposed it.
-    backend = ready.backend
-    flagged = backend._run_context(rid).check(
-        Proposal(bullet_id="b3", new_text="Added PostgreSQL indexes that cut lookups by 75% on 2 million rows", sources=["b3"], why=""),
-        backend._facts(),
-    )
-    assert flagged.status == "blocked"
-
-    def put(r):
-        r.rewrites = [flagged if x.bullet_id == "b3" else x for x in r.rewrites]
-
-    backend._change_run(rid, put)
-    run = ready.ok("decide", runId=rid, bulletId="b3", action="accept")
-    assert run["decisions"]["b3"] == {"state": "accepted", "origin": "your OK"}
-    assert "cut lookups by 75\\%" in ready.ok("tailored_source", runId=rid)
-
-
-def test_any_line_can_be_edited_and_the_edit_undone(ready):
-    run = ready.ok("start_run", posting=POSTING)
-    rid = run["id"]
-    lines = ready.ok("run_lines", runId=rid)
-    by_id = {x["id"]: x for x in lines}
-    assert by_id["h1.3"]["protected"] and by_id["b1"]["label"] == "Coursework" and by_id["h4.0"]["label"] == "Tech stack"
-    # A protected fact, the coursework line and a project's tech stack, by hand.
-    ready.ok("edit_line", runId=rid, lineId="h1.3", text="Expected May 2026")
-    ready.ok("edit_line", runId=rid, lineId="b1", text="**Relevant Coursework:** Data Structures, Compilers")
-    run = ready.ok("edit_line", runId=rid, lineId="h4.0", text="**TrailMap** | *TypeScript, React, Go*")
-    assert {k: v["state"] for k, v in run["decisions"].items()} == {"h1.3": "accepted", "b1": "accepted", "h4.0": "accepted"}
-    source = ready.ok("tailored_source", runId=rid)
-    assert "Expected May 2026" in source and "Compilers" in source and "\\emph{TypeScript, React, Go}" in source
-    assert ready.ok("run_lines", runId=rid)[3]["text"] == "Expected May 2026"
-    # Keep original undoes it.
-    ready.ok("decide", runId=rid, bulletId="h1.3", action="reject")
-    assert "Expected May 2027" in ready.ok("tailored_source", runId=rid)
-
-
-def test_hand_typed_latex_never_reaches_the_file(ready):
-    run = ready.ok("start_run", posting=POSTING)
-    run = ready.ok("run_step", runId=run["id"], step="rewrite")
-    run = ready.ok("decide", runId=run["id"], bulletId="b4", action="edit",
-                   text="Wrote 45 unit tests with pytest \\section{Summary} for the route validation module")
-    source = ready.ok("tailored_source", runId=run["id"])
-    assert "\\section{Summary}" not in source
-
-
-def test_facts_tracker_and_baseline(h):
-    facts = h.ok("save_fact", id=None, text="TrailMap has 140 users")
-    fid = facts[0]["id"]
-    assert h.ok("save_fact", id=fid, text="TrailMap has 150 users")[0]["text"] == "TrailMap has 150 users"
-    assert h.err("save_fact", id=None, text=" ")["kind"] == "invalid"
-    assert h.ok("delete_fact", id=fid) == []
-
-    app_id = h.ok("add_application", company="Acme", role="Intern", date="2026-11-13", status="applied")
-    apps = h.ok("list_applications")
-    assert apps[0]["id"] == app_id
-    h.ok("update_application", application={**apps[0], "status": "interview"})
-    assert h.ok("list_applications")[0]["status"] == "interview"
-    assert h.err("add_application", company=" ", role="", date="2026-11-13", status="applied")["kind"] == "invalid"
-    assert h.err("update_application", application={**apps[0], "status": "ghosted"})["kind"] == "db"
-
-    entries = h.ok("add_baseline", durationMs=1_500_000, note="first")
-    assert entries[0]["duration_ms"] == 1_500_000
-    assert h.ok("delete_baseline", id=entries[0]["id"]) == []
-
-
-def test_delete_run_removes_its_application(ready):
-    run = ready.ok("start_run", posting=POSTING)
-    ready.db.add_application(run["id"], "Acme", "Intern", "2026-11-13", "tailored")
-    ready.ok("delete_run", runId=run["id"])
-    assert ready.ok("list_runs") == [] and ready.ok("list_applications") == []
-    assert ready.err("get_run_state", runId=run["id"])["kind"] == "not_found"
-
-
-def test_guess_company():
-    assert guess_company("Software Engineer Intern at Stripe, you will build payments.") == "Stripe"
-    assert guess_company("Jane Street is hiring interns for the summer.") == "Jane Street"
-    assert guess_company("About Ramp\nWe build cards.") == "Ramp"
-    assert guess_company("lowercase only text with no names") == ""
+    assert snake_case("appId") == "app_id"
+    assert snake_case("onEvent") == "on_event"
 
 
 def test_window_emitter_writes_safe_javascript():
-    sent = []
-
     class Window:
-        def run_js(self, script):
-            sent.append(script)
+        js = ""
 
-    window_emitter(Window())("ch1", {"type": "delta", "step": "rewrite", "text": 'He said "hi" </script>'})
-    assert sent[0].startswith('window.__tailorEmit && window.__tailorEmit("ch1", ')
-    payload = sent[0][len('window.__tailorEmit && window.__tailorEmit("ch1", '):-1]
-    assert json.loads(payload)["text"] == 'He said "hi" </script>'
+        def run_js(self, code):
+            self.js = code
+
+    window = Window()
+    window_emitter(window)("ch1", {"text": 'a "quote" </script>\n'})
+    assert window.js.startswith("window.__tailorEmit && window.__tailorEmit(\"ch1\", ")
+    assert json.loads(window.js.split('"ch1", ', 1)[1].rstrip(")"))["text"] == 'a "quote" </script>\n'
 
 
-@pytest.fixture
-def tectonic():
-    found = find_tectonic()
-    if found is None:
+# -- the main resume, settings and keys ---------------------------------------------
+
+
+def test_the_main_resume_is_kept_byte_for_byte(h, tmp_path):
+    assert h.ok("app_info")["has_resume"] is False
+    assert h.err("workspace", doc="base")["kind"] == "no_document"
+    crlf = tmp_path / "windows.tex"
+    crlf.write_bytes(SAMPLE.read_bytes().replace(b"\r\n", b"\n").replace(b"\n", b"\r\n"))
+    h.ok("import_base_resume", path=str(crlf))
+    info = h.ok("app_info")
+    assert info["has_resume"] is True
+    assert (Path(info["data_dir"]) / "base_resume.tex").read_bytes() == crlf.read_bytes()
+
+
+def test_a_new_file_keeps_the_old_one_in_history(h, tmp_path):
+    h.ok("import_base_resume", path=str(SAMPLE))
+    other = tmp_path / "other.tex"
+    other.write_text("\\begin{document}Other\\end{document}")
+    h.ok("import_base_resume", path=str(other))
+    versions = h.ok("workspace", doc="base")["versions"]
+    assert [v["label"] for v in versions] == ["Opened other.tex", "Opened sample_resume.tex"]
+    h.ok("undo", doc="base")
+    assert h.ok("source", doc="base") == SAMPLE.read_text(encoding="utf-8")
+
+
+def test_import_refuses_what_is_not_latex(h, tmp_path):
+    bad = tmp_path / "notes.tex"
+    bad.write_text("just some notes")
+    assert h.err("import_base_resume", path=str(bad))["kind"] == "invalid"
+    assert h.err("import_base_resume", path=str(tmp_path / "missing.tex"))["kind"] == "io"
+
+
+def test_keys_are_masked_and_settings_limited(h):
+    assert h.ok("key_status", provider="claude_api")["saved"] is False
+    status = h.ok("save_key", provider="claude_api", key=" sk-ant-1234567890 ")
+    assert status["saved"] and "1234567890" not in status["masked"]
+    assert h.err("save_key", provider="claude_api", key="  ")["kind"] == "invalid"
+    assert h.err("save_key", provider="ollama", key="x")["kind"] == "invalid"
+    h.ok("delete_key", provider="claude_api")
+    assert h.ok("key_status", provider="claude_api")["saved"] is False
+    assert h.err("set_setting", key="api_key", value="x")["kind"] == "invalid"
+
+
+# -- starting an application ----------------------------------------------------------
+
+
+def test_an_application_needs_a_resume_first(h):
+    assert h.err("start_application", posting=POSTING)["kind"] == "no_document"
+
+
+def test_everything_about_a_job_is_optional_and_guessed(ready):
+    app = ready.ok("start_application", posting=POSTING, url="https://jobs.example/1")
+    assert app["company"] and app["role"] and app["status"] == "tailored" and app["url"] == "https://jobs.example/1"
+    just_a_name = ready.ok("start_application", company="Acme")
+    assert just_a_name["company"] == "Acme"
+    view = ready.ok("workspace", doc=just_a_name["run_id"])
+    assert view["posting"] == "" and view["coverage"] is None and view["application"]["id"] == just_a_name["id"]
+    assert ready.ok("source", doc=just_a_name["run_id"]) == SAMPLE.read_text(encoding="utf-8")
+
+
+def test_guesses():
+    assert guess_company("About Larkspur Freight\nWe ship.") == "Larkspur Freight"
+    assert guess_company("Come join Acme and build things") == "Acme"
+    assert guess_company("We are hiring") == ""
+    assert guess_role("Acme Careers\nSoftware Engineering Intern, Summer 2027\nWe build.") == "Software Engineering Intern, Summer 2027"
+    assert guess_role("We are looking for an engineer to join our team.") == ""
+
+
+def test_the_company_name_can_be_fixed_later(ready):
+    app = ready.ok("start_application", posting=POSTING)
+    ready.ok("update_application", application={**app, "company": "Real Name", "role": "Intern"})
+    seen = ready.ok("handoff", doc=app["run_id"])
+    assert "Intern at Real Name" in seen and POSTING.strip()[:40] in seen and "\\documentclass" in seen
+
+
+def test_coverage_follows_the_resume_and_the_notes(ready):
+    app = ready.ok("start_application", posting="Requirements\n- Rust\n- Python\n- Kubernetes")
+    doc = app["run_id"]
+
+    def rust():
+        return next(s for s in ready.ok("workspace", doc=doc)["coverage"]["skills"] if s["skill"] == "Rust")
+
+    assert (rust()["have"], rust()["covered"]) == (False, False)
+    ready.ok("save_about", text="Wrote a parser in Rust")
+    assert rust()["addable"], "the notes count as something the person has"
+    source = ready.ok("source", doc=doc)
+    ready.ok("save_source", doc=doc, text=source.replace("Python, TypeScript", "Rust, Python, TypeScript"))
+    assert rust()["covered"]
+
+
+# -- the chat --------------------------------------------------------------------------
+
+
+def test_a_conversation_edits_the_resume(ready):
+    doc = ready.ok("start_application", posting=POSTING)["run_id"]
+    view = ready.ok("send_message", doc=doc, text="change June 2025 to May 2025", onEvent="ch")
+    assert "May 2025 -- August 2025" in ready.ok("source", doc=doc)
+    user, reply = view["messages"]
+    assert user["text"] == "change June 2025 to May 2025" and reply["version_id"] == view["version"]
+    assert reply["detail"]["changes"][0]["after"].endswith("May 2025 – August 2025")
+    assert view["versions"][0]["label"] == "change June 2025 to May 2025" and view["can_undo"]
+    kinds = [e["type"] for c, e in ready.events if c == "ch"]
+    assert "text" in kinds and "status" in kinds
+    assert "June 2025 -- August 2025" in ready.ok("source", doc="base"), "the main resume is untouched"
+    ready.ok("undo", doc=doc)
+    assert "June 2025 -- August 2025" in ready.ok("source", doc=doc)
+    assert ready.ok("redo", doc=doc)["can_redo"] is False
+
+
+def test_the_main_resume_has_a_chat_too(ready):
+    ready.ok("send_message", doc="base", text="change June 2025 to May 2025")
+    assert "May 2025 -- August 2025" in ready.ok("source", doc="base")
+
+
+def test_what_it_learns_goes_into_the_notes(ready, monkeypatch):
+    p = use(ready, FakeProvider().reply("chat", {"reply": "Noted.", "remember": ["TrailMap has 200 users now"]}), monkeypatch)
+    ready.ok("save_about", text="## Who I am\nA junior")
+    view = ready.ok("send_message", doc="base", text="TrailMap has 200 users now")
+    assert view["messages"][-1]["detail"]["remembered"] == ["TrailMap has 200 users now"]
+    about = ready.ok("about")
+    assert "- TrailMap has 200 users now" in about["text"] and about["can_undo"]
+    ready.ok("send_message", doc="base", text="thanks")
+    assert "TrailMap has 200 users now" in p.calls[-1].context, "the next message knows it"
+
+
+def test_an_error_gives_the_message_back(ready, monkeypatch):
+    use(ready, FakeProvider().fail("chat", BadKey()), monkeypatch)
+    assert ready.err("send_message", doc="base", text="hi")["kind"] == "bad_key"
+    view = ready.ok("workspace", doc="base")
+    assert view["messages"] == [] and view["replying"] is False
+    assert ready.err("send_message", doc="base", text="   ")["kind"] == "invalid"
+
+
+def test_an_edit_you_make_while_it_writes_is_kept(ready, monkeypatch):
+    class Slow(FakeProvider):
+        def _send(self, request, on_delta):
+            line = ready.ok("locate", doc="base", clicked="Chicago, IL")["line"]
+            ready.ok("edit_line", doc="base", lineId=line["id"], was=line["text"], text="Boston, MA")
+            return super()._send(request, on_delta)
+
+    p = Slow().reply("chat", {"reply": "Done", "edits": [{"find": "Budget Bot", "replace": "Money Bot"}]})
+    use(ready, p, monkeypatch)
+    ready.ok("send_message", doc="base", text="rename it")
+    source = ready.ok("source", doc="base")
+    assert "Boston, MA" in source and "Money Bot" in source
+
+
+def test_stopping_answers_at_once_and_changes_nothing(ready, monkeypatch):
+    thinking, let_go = threading.Event(), threading.Event()
+
+    class Thinking(FakeProvider):
+        def _send(self, request, on_delta):
+            thinking.set()
+            let_go.wait(10)
+            return super()._send(request, on_delta)
+
+    use(ready, Thinking().reply("chat", {"edits": [{"find": "Budget Bot", "replace": "Money Bot"}]}), monkeypatch)
+    replies = []
+    sending = threading.Thread(target=lambda: replies.append(ready.bridge.call("send_message", {"doc": "base", "text": "go"})))
+    sending.start()
+    assert thinking.wait(5)
+    assert ready.ok("pulse")["replying"] == ["base"]
+    assert ready.err("send_message", doc="base", text="again")["kind"] == "busy"
+    ready.ok("stop_message", doc="base")
+    sending.join(5)
+    assert not sending.is_alive() and replies[0]["error"]["kind"] == "stopped"
+    let_go.set()
+    assert "Money Bot" not in ready.ok("source", doc="base") and ready.ok("workspace", doc="base")["messages"] == []
+
+
+def test_pictures_are_checked(ready, monkeypatch):
+    p = use(ready, FakeProvider().reply("chat", {"reply": "I see it."}), monkeypatch)
+    ready.ok("send_message", doc="base", text="", images=[{"media_type": "image/png", "data": "aGk="}])
+    assert p.calls[0].images[0].data == "aGk="
+    assert ready.err("send_message", doc="base", text="x", images=[{"media_type": "text/html", "data": "x"}])["kind"] == "invalid"
+    big = [{"media_type": "image/png", "data": "x" * 7_000_001}]
+    assert ready.err("send_message", doc="base", text="x", images=big)["kind"] == "too_big"
+
+
+# -- editing by hand -------------------------------------------------------------------
+
+
+def test_click_edit_add_and_history(ready):
+    line = ready.ok("locate", doc="base", clicked="mapping provider")["line"]
+    view = ready.ok("edit_line", doc="base", lineId=line["id"], was=line["text"], text="Built it")
+    assert view["versions"][0]["label"] == "Edited: Built it"
+    [change] = ready.ok("version_changes", versionId=view["version"])
+    assert change["after"] == "Built it"
+    assert ready.err("edit_line", doc="base", lineId=line["id"], was=line["text"], text="x")["kind"] == "line_moved"
+    ready.ok("add_line", doc="base", lineId=line["id"], text="And tested it")
+    assert "\\resumeItem{And tested it}" in ready.ok("source", doc="base")
+    assert ready.err("add_line", doc="base", lineId=line["id"], text=" ")["kind"] == "invalid"
+    first = ready.ok("workspace", doc="base")["versions"][-1]
+    assert ready.ok("version_changes", versionId=first["id"]) == []
+    ready.ok("restore_version", doc="base", versionId=first["id"])
+    assert ready.ok("source", doc="base") == SAMPLE.read_text(encoding="utf-8")
+
+
+def test_any_source_can_be_saved_and_the_page_says_what_latex_thinks(ready, monkeypatch):
+    def refuse(_tex, _t):
+        raise compiler.CompileFailed("! Undefined control sequence.", "log")
+
+    monkeypatch.setattr(compiler, "compile_tex", refuse)
+    ready.ok("save_source", doc="base", text="\\begin{document}\\oops\\end{document}")
+    assert ready.ok("source", doc="base") == "\\begin{document}\\oops\\end{document}"
+    page = ready.ok("page_pdf", doc="base")
+    assert page["pdf"] is None and "Undefined control sequence" in page["error"]
+
+
+def test_the_pdf_is_made_once_per_source(ready, monkeypatch):
+    made = []
+    monkeypatch.setattr(compiler, "compile_tex",
+                        lambda tex, _t: made.append(1) or CompileOutput(pdf=b"%PDF", pages=2, duration_ms=1))
+    page = ready.ok("page_pdf", doc="base")
+    assert base64.b64decode(page["pdf"]) == b"%PDF" and page["pages"] == 2
+    ready.ok("page_pdf", doc="base")
+    assert len(made) == 1
+    assert ready.ok("workspace", doc="base")["pages"] == 2
+
+
+def test_a_tailored_resume_can_become_the_main_one(ready):
+    doc = ready.ok("start_application", company="Acme")["run_id"]
+    ready.ok("send_message", doc=doc, text="change June 2025 to May 2025")
+    ready.ok("make_main", doc=doc)
+    base = ready.ok("workspace", doc="base")
+    assert base["versions"][0]["label"] == "Taken from Acme"
+    assert ready.ok("source", doc="base") == ready.ok("source", doc=doc)
+
+
+def test_an_edit_from_a_connected_chat_is_all_or_nothing(ready, monkeypatch):
+    out = ready.backend.edit_document("base", [{"find": "Budget Bot", "replace": "Money Bot"}], "Rename it")
+    assert out["pages"] == 1 and len(out["changes"]) == 1
+    from app.backend import AppError
+
+    with pytest.raises(AppError, match="Nothing was changed"):
+        ready.backend.edit_document("base", [{"find": "Money Bot", "replace": "X"}, {"find": "nope", "replace": "Y"}], "x")
+    assert "Money Bot" in ready.ok("source", doc="base")
+
+
+# -- exporting -------------------------------------------------------------------------
+
+
+def test_export_names_the_file_and_never_replaces_one(ready, tmp_path):
+    folder = tmp_path / "out"
+    folder.mkdir()
+    doc = ready.ok("start_application", company="Acme")["run_id"]
+    first = ready.ok("export_pdf", doc=doc, dir=str(folder))
+    second = ready.ok("export_pdf", doc=doc, dir=str(folder))
+    assert "Acme" in first["name"] and first["name"] != second["name"]
+    assert sorted(p.name for p in folder.iterdir()) == sorted([first["name"], second["name"]])
+    assert ready.ok("export_pdf", doc="base", dir=str(folder))["pages"] == 1
+    assert ready.err("export_pdf", doc=doc, dir=str(tmp_path / "missing"))["kind"] == "io"
+
+
+# -- applications ------------------------------------------------------------------------
+
+
+def test_marking_applied_sets_the_date_and_a_follow_up(ready):
+    app = ready.ok("save_listing", company="Acme", role="Intern", url="https://acme.example/1")
+    assert app["status"] == "saved"
+    again = ready.ok("save_listing", company="Acme", role="Intern", url="https://acme.example/1")
+    assert again["id"] == app["id"], "the same link is saved once"
+    applied = ready.ok("mark_applied", company="Acme", role="Intern", url="https://acme.example/1")
+    assert applied["id"] == app["id"] and applied["status"] == "applied" and applied["date"] == date.today().isoformat()
+    assert applied["follow_up"] == (date.today() + timedelta(days=10)).isoformat()
+    kept = ready.ok("update_application", application={**applied, "follow_up": "2030-01-01", "status": "interview"})
+    assert kept["follow_up"] == "2030-01-01"
+    assert ready.ok("update_application", application={**kept, "status": "rejected"})["follow_up"] == ""
+
+
+def test_opening_a_saved_job_makes_its_resume(ready):
+    app = ready.ok("add_application", company="Acme", role="", date="2026-12-01", status="saved")
+    opened = ready.ok("open_application", appId=app["id"])
+    assert opened["id"] == app["id"] and opened["run_id"] and opened["status"] == "tailored"
+    assert ready.ok("open_application", appId=app["id"])["run_id"] == opened["run_id"], "it's made once"
+    assert ready.err("open_application", appId=999)["kind"] == "not_found"
+
+
+def test_deleting_an_application_deletes_its_resume(ready):
+    app = ready.ok("start_application", company="Acme", posting=POSTING)
+    ready.ok("delete_application", appId=app["id"])
+    assert ready.ok("list_applications") == [] and ready.err("workspace", doc=app["run_id"])["kind"] == "no_document"
+
+
+# -- About me ----------------------------------------------------------------------------
+
+
+def test_notes_are_versioned_and_come_with_the_prompt(ready):
+    about = ready.ok("about")
+    assert about["text"] == "" and "everything you know about me" in about["bring_over"] and about["versions"] == []
+    ready.ok("save_about", text="one")
+    about = ready.ok("save_about", text="two", label="Brought over from another chat")
+    assert about["versions"][0]["label"] == "Brought over from another chat" and about["can_undo"]
+    ready.ok("add_to_about", lines=["Two trail guides use TrailMap"])
+    assert "- Two trail guides use TrailMap" in ready.ok("about")["text"]
+    ready.ok("undo", doc="about")
+    assert ready.ok("about")["text"] == "two"
+
+
+def test_facts_saved_by_an_earlier_version_are_brought_along(h):
+    h.backend.data_dir.mkdir(parents=True)
+    (h.backend.data_dir / "facts.json").write_text(json.dumps({"facts": [{"id": "f1", "text": "TrailMap has 140 users"}]}))
+    assert "- TrailMap has 140 users" in h.ok("about")["text"]
+    assert h.ok("app_info")["has_about"] is True
+
+
+# -- with the real LaTeX ------------------------------------------------------------------
+
+
+@pytest.mark.tectonic
+def test_a_real_page_from_a_real_edit(h, tmp_path):
+    if find_tectonic() is None:
         if os.environ.get("TAILOR_REQUIRE_TECTONIC") == "1":
             pytest.fail("TAILOR_REQUIRE_TECTONIC=1 but Tectonic was not found")
         pytest.skip("Tectonic not found")
-    return found
-
-
-@pytest.mark.tectonic
-def test_compile_and_export_a_one_page_pdf(ready, tectonic, tmp_path):
-    base = ready.ok("compile_base")
-    assert base["pages"] == 1 and base64.b64decode(base["pdf"]).startswith(b"%PDF")
-    run = ready.ok("start_run", posting=POSTING)
-    run = ready.ok("run_step", runId=run["id"], step="rewrite")
-    accepted = next(r for r in run["rewrites"] if r["status"] == "ok")
-    run = ready.ok("decide", runId=run["id"], bulletId=accepted["bullet_id"], action="accept")
-    pdf = base64.b64decode(ready.ok("compile_run", runId=run["id"]))
-    assert pdf.startswith(b"%PDF")
-    out_dir = tmp_path / "exports"
-    out_dir.mkdir()
-    run = ready.ok("export_run", runId=run["id"], dir=str(out_dir))
-    saved = Path(run["exported_path"])
-    assert saved.parent == out_dir and saved.name == run["export_name"] and saved.read_bytes().startswith(b"%PDF")
-    assert run["pages"] == 1 and run["exported_at_ms"]
-    assert ready.ok("list_applications")[0]["status"] == "tailored"
-    assert ready.ok("list_runs")[0]["status"] == "exported"
-
-
-@pytest.mark.tectonic
-def test_export_refuses_more_than_one_page(ready, tectonic, tmp_path):
-    run = ready.ok("start_run", posting=POSTING)
-    run = ready.ok("run_step", runId=run["id"], step="rewrite")
-    # Each bullet repeated several times: longer, but every claim is still its own,
-    # so the edits pass the checks and only the length is wrong.
-    for r in run["rewrites"]:
-        if r["section"] in ("Experience", "Projects"):
-            padded = " and ".join([r["old_text"]] * 4)
-            run = ready.ok("decide", runId=run["id"], bulletId=r["bullet_id"], action="edit", text=padded)
-            assert run["decisions"][r["bullet_id"]]["state"] == "accepted"
-    error = ready.err("export_run", runId=run["id"], dir=str(tmp_path))
-    assert error["kind"] == "too_long"
-    run = ready.ok("get_run_state", runId=run["id"])
-    assert run["pages"] > 1 and run["trim_hints"], "the user is shown what to cut"
-    assert list(tmp_path.glob("*.pdf")) == []
-
-
-def test_export_keeps_an_earlier_file(ready, tmp_path):
-    out = tmp_path / "out"
-    out.mkdir()
-    existing = out / "Jordan_Sample_Resume_Acme.pdf"
-    existing.write_bytes(b"earlier resume")
-    run = ready.ok("start_run", posting=POSTING, company="Acme")
-    try:
-        run = ready.ok("export_run", runId=run["id"], dir=str(out))
-    except AssertionError:
-        import pytest
-
-        pytest.skip("no TeX compiler here")
-    assert existing.read_bytes() == b"earlier resume"
-    assert run["exported_path"].endswith("Jordan_Sample_Resume_Acme_v2.pdf")
+    h.ok("import_base_resume", path=str(SAMPLE))
+    h.ok("set_setting", key="provider", value="demo")
+    doc = h.ok("start_application", posting=POSTING, company="Acme")["run_id"]
+    view = h.ok("send_message", doc=doc, text="change June 2025 to May 2025")
+    assert view["messages"][-1]["detail"]["pages"] == 1 and view["messages"][-1]["detail"]["problem"] is None
+    page = h.ok("page_pdf", doc=doc)
+    assert page["pages"] == 1 and base64.b64decode(page["pdf"]).startswith(b"%PDF")
+    broken = h.ok("source", doc=doc).replace("Budget Bot", "\\nosuchcommand", 1)
+    h.ok("save_source", doc=doc, text=broken)
+    assert "Undefined control sequence" in h.ok("page_pdf", doc=doc)["error"]
+    assert h.err("export_pdf", doc=doc, dir=str(tmp_path))["kind"] == "tectonic_failed"

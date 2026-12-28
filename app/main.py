@@ -14,12 +14,15 @@ import os
 import sys
 from collections.abc import Callable
 from pathlib import Path
+from typing import NoReturn
 
 import webview
 
-from app.bridge import APP_NAME, Backend, Bridge, default_data_dir, location_file, window_emitter
+from app.backend import Backend
+from app.bridge import Bridge, window_emitter
 from app.core.db import Db
 from app.core.secrets import KeychainStore
+from app.paths import APP_NAME, default_data_dir, location_file
 
 
 def ui_file() -> Path:
@@ -53,7 +56,7 @@ def open_window(backend: Backend) -> webview.Window:
         width=1440,
         height=900,
         min_size=(1100, 700),
-        background_color="#111111",
+        background_color="#ffffff",
     )
     backend.window = window
     backend.emit = window_emitter(window)
@@ -209,7 +212,7 @@ def self_test(report: Path) -> int:
     return 0 if ok else 1
 
 
-def leave(code: int) -> None:
+def leave(code: int) -> NoReturn:
     """End the process once the window has closed.
 
     pywebview runs each bridge call on a thread Python waits for at exit, and
@@ -218,12 +221,18 @@ def leave(code: int) -> None:
     the window closes would keep the app alive with no window. Everything
     worth keeping is already saved by then, so the process ends here.
     """
-    sys.stdout.flush()
-    sys.stderr.flush()
+    for stream in (sys.stdout, sys.stderr):
+        if stream is not None:  # the packaged Windows app has none
+            stream.flush()
     os._exit(code)
 
 
 def main() -> None:
+    if sys.argv[1:2] == ["--mcp"]:
+        # Started by a chat app, not by the person: no window, just the connection.
+        from app import mcp_server
+
+        leave(mcp_server.main())
     if len(sys.argv) == 3 and sys.argv[1] == "--self-test":
         leave(self_test(Path(sys.argv[2])))
     logging.basicConfig(level=logging.INFO if os.environ.get("TAILOR_DEBUG") else logging.WARNING)

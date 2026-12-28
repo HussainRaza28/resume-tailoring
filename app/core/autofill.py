@@ -3,7 +3,7 @@
 Settings has "Export for Autofill". It writes a JSON file the extension's
 "Import from Tailor" reads: the contact details and links from the resume's
 header, every education and work entry with its dates and bullets, the skills,
-and the facts bank. The extension shows what would change before anything is
+and the About me notes. The extension shows what would change before anything is
 saved, and everything stays editable there.
 
 Reading a resume this way is a best effort over the app's template: a role's
@@ -17,10 +17,8 @@ from __future__ import annotations
 
 import re
 
-from app.core.bold import strip_bold
 from app.core.export import person_name
-from app.core.facts import FactsBank
-from app.core.tex import SUBHEADING, TexDoc
+from app.core.tex import SUBHEADING, TexDoc, strip_bold
 
 FORMAT = "tailor-autofill-profile"
 VERSION = 1
@@ -243,7 +241,7 @@ def skills(doc: TexDoc) -> list[str]:
     return skill_names([item for _label, items in doc.skills() for item in items])
 
 
-def autofill_profile(tex: str, facts: FactsBank) -> dict:
+def autofill_profile(tex: str, notes: list[str]) -> dict:
     """The JSON the extension imports. Only fields the resume has are filled."""
     doc = TexDoc.parse(tex)
     return {
@@ -255,6 +253,6 @@ def autofill_profile(tex: str, facts: FactsBank) -> dict:
             "work": work(doc),
             "skills": skills(doc),
         },
-        "facts": [f.text for f in facts.facts],
+        "facts": notes,
     }
 

@@ -247,12 +247,11 @@ class SkillStatus(BaseModel):
     tier: str
     # The resume being scored shows it.
     covered: bool
-    # The base resume or the facts bank shows it, so it's real experience.
+    # The person's resume or notes show it, so it's real experience.
     have: bool
-    # You have it but the scored resume doesn't show it. These are the only
-    # skills a rewrite may add.
+    # They have it but this resume doesn't show it: worth adding.
     addable: bool
-    # Where the evidence is: "base", or a facts-bank id such as "f2".
+    # Where the evidence is: "base" for the resume, or the id of a note.
     evidence: str | None = None
 
 
@@ -274,11 +273,11 @@ class Coverage(BaseModel):
 
 
 def coverage(posting: PostingSkills, resume_text: str, base_text: str, facts: list[tuple[str, str]]) -> Coverage:
-    """Check each posting skill against the resume being scored.
+    """Check each skill a posting names against a resume.
 
-    ``facts`` is a list of (id, text) pairs from the facts bank. A skill only
-    counts as covered when it's real: the resume shows it *and* the base resume
-    or a fact backs it up. Putting an invented skill on the page doesn't help.
+    ``base_text`` is everything their resumes say and ``facts`` holds (id, text)
+    pairs from their notes. A skill counts as covered when this resume shows it,
+    and as addable when only something else they've said does.
     """
     lex = lexicon()
     cov = Coverage()

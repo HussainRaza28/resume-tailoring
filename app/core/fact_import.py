@@ -5,43 +5,42 @@ facts. Each suggestion is then checked in code against the document, the same
 way rewrites are checked against their sources, so a number or name the
 document doesn't contain is flagged.
 
-Each one is also checked against the base resume and the facts bank. A fact
-that a single bullet, skills line or saved fact already covers adds nothing,
+Each one is also checked against the main resume and the About me notes. A fact
+that a single bullet, skills line or note already covers adds nothing,
 so the interface tucks it away. Nothing is saved here: the interface shows the
 suggestions and saves only the ones the user accepts.
 """
 
 from __future__ import annotations
 
-from pydantic import BaseModel
-
 import re
 
-from app.core.facts import FactsBank
+from pydantic import BaseModel
+
+from app.core.chat import Strict
 from app.core.grounding import Source, check
 from app.core.tex import BULLET, SKILLS_LINE, TexDoc, tex_to_plain
-from app.core.schemas import Strict
 from app.providers.base import CompletionRequest, DeltaSink, Provider, ignore_deltas
 
 # Long documents are cut here, and the interface says so. A resume or a
 # portfolio page is far shorter.
 MAX_CHARS = 60_000
 
-FACTS_SYSTEM = """You pull facts about one person's own work out of a document, for a facts bank that their resume tailoring draws on.
+FACTS_SYSTEM = """You pull facts about one person's own work out of a document, for the notes their resume tailoring draws on.
 
 Rules:
 - Only state what the document says. No new numbers, names, tools, dates or outcomes.
 - Each fact is one short, specific sentence about something the person did, built or achieved, with the numbers, names and tools exactly as the document gives them. For example: "TrailMap had 140 users from the university hiking club."
 - Skip opinions, duties with no detail, contact details, and anything about someone else.
-- Skip anything the resume or the saved facts already say. A fact is only worth suggesting if it adds a number, name, tool or outcome they don't have.
+- Skip anything the resume or their notes already say. A fact is only worth suggesting if it adds a number, name, tool or outcome they don't have.
 - Write plain text. No Markdown."""
 
 
 def facts_prompt(source: str, document: str) -> str:
     return (
         f"Suggest facts from this document ({source}). Return at most 15. For each, give `text`, the fact, "
-        "and `quote`, the exact words in the document it comes from. Leave out facts that the resume or the saved "
-        "facts already cover.\n\n"
+        "and `quote`, the exact words in the document it comes from. Leave out facts that the resume or the notes "
+        "already cover.\n\n"
         f"<document>\n{document}\n</document>"
     )
 
@@ -61,12 +60,9 @@ class Suggestion(BaseModel):
     # True when every number, name and skill in the fact is in the document.
     supported: bool
     reasons: list[str]
-    # True when the facts bank already holds the same fact.
+    # True when the notes already hold the same fact.
     duplicate: bool
-    # What already says this, if anything: a bullet id ("b8"), a skills line id
-    # ("s2") or a fact id ("f3"). A covered fact adds nothing new.
-    covered_by: str | None = None
-    # Where that is, for the interface: "resume" or "facts".
+    # Where it's already said, if anywhere: "resume" or "notes". A covered fact adds nothing new.
     covered_in: str | None = None
     # The covering text, so the user can compare.
     covered_text: str | None = None
@@ -110,7 +106,7 @@ def _overlap(fact: str, source: str) -> float:
     return len(mine & _content_words(source)) / len(mine)
 
 
-def known_sources(doc: TexDoc | None, bank: FactsBank) -> list[tuple[str, str, str]]:
+def known_sources(doc: TexDoc | None, notes: list[str]) -> list[tuple[str, str, str]]:
     """Everything the person has already said about themselves: (id, where, text).
 
     A bullet carries the heading of its role or project, since a fact such as
@@ -126,7 +122,7 @@ def known_sources(doc: TexDoc | None, bank: FactsBank) -> list[tuple[str, str, s
             elif slot.kind == SKILLS_LINE and text:
                 label = slot.label or ""
                 out.append((slot.id, "resume", f"{tex_to_plain(label) or label}: {text}"))
-    out += [(f.id, "facts", f.text) for f in bank.facts]
+    out += [(f"n{i}", "notes", text) for i, text in enumerate(notes, start=1)]
     return out
 
 
@@ -150,14 +146,14 @@ def suggest_facts(
     provider: Provider,
     source: str,
     document: str,
-    bank: FactsBank,
+    notes: list[str],
     on_delta: DeltaSink = ignore_deltas,
     resume: TexDoc | None = None,
 ) -> SuggestionResult:
     truncated = len(document) > MAX_CHARS
     text = document[:MAX_CHARS]
-    saved = "\n".join(f"- {f.text}" for f in bank.facts) or "(none)"
-    known = known_sources(resume, bank)
+    saved = "\n".join(f"- {n}" for n in notes) or "(none)"
+    known = known_sources(resume, notes)
     on_resume = "\n".join(f"- {t}" for _sid, where, t in known if where == "resume") or "(none)"
     request = CompletionRequest(
         step="suggest_facts",
@@ -168,7 +164,7 @@ def suggest_facts(
         max_tokens=4000,
     )
     reply: FactSuggestionsReply = provider.complete(request, on_delta).data
-    saved_texts = {_normalize(f.text) for f in bank.facts}
+    saved_texts = {_normalize(n) for n in notes}
     doc_source = [Source(id="document", text=text)]
     suggestions = []
     seen = set()
@@ -186,7 +182,6 @@ def suggest_facts(
                 supported=report.ok(),
                 reasons=[r.replace("the cited sources", "the document") for r in report.reasons()],
                 duplicate=_normalize(fact_text) in saved_texts,
-                covered_by=cover[0] if cover else None,
                 covered_in=cover[1] if cover else None,
                 covered_text=cover[2] if cover else None,
             )

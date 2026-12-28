@@ -4,7 +4,6 @@ import json
 from pathlib import Path
 
 from app.core.autofill import autofill_profile, contact, date_range, month_year
-from app.core.facts import FactsBank
 from tests.test_bridge import Harness
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -13,10 +12,7 @@ SAMPLE = (FIXTURES / "sample_resume.tex").read_text(encoding="utf-8")
 EXTENSION_SAMPLE = Path(__file__).parent.parent / "extension" / "test" / "fixtures" / "tailor-autofill-profile.json"
 
 
-def _facts() -> FactsBank:
-    bank = FactsBank()
-    bank.add("TrailMap is also used by 12 trail guides")
-    return bank
+NOTES = ["TrailMap is also used by 12 trail guides"]
 
 
 def test_dates():
@@ -44,7 +40,7 @@ def test_contact_from_the_header():
 
 
 def test_the_sample_resume():
-    data = autofill_profile(SAMPLE, _facts())
+    data = autofill_profile(SAMPLE, NOTES)
     p = data["profile"]
     assert data["format"] == "tailor-autofill-profile" and data["version"] == 1
     assert p["education"] == [
@@ -68,7 +64,7 @@ def test_title_first_headings_current_roles_and_gpa():
         "{Springfield Public Library}{September 2023 -- May 2025}\n      {Student Technology Assistant}{Springfield, IL}",
         "{Student Technology Assistant}{September 2023 -- Present}\n      {Springfield Public Library}{Springfield, IL}",
     ).replace("$|$ Minor in Statistics}", "$|$ Minor in Statistics $|$ GPA: 3.8/4.0}")
-    p = autofill_profile(tex, FactsBank())["profile"]
+    p = autofill_profile(tex, [])["profile"]
     library = p["work"][1]
     assert (library["company"], library["title"], library["current"], library["end"]) == (
         "Springfield Public Library", "Student Technology Assistant", True, "")
@@ -77,22 +73,22 @@ def test_title_first_headings_current_roles_and_gpa():
 
 def test_bold_is_dropped_from_bullets():
     tex = SAMPLE.replace("from 12,000 to 3,000 per day}", "from \\textbf{12,000 to 3,000 per day}}")
-    assert "**" not in autofill_profile(tex, FactsBank())["profile"]["work"][0]["bullets"][0]
+    assert "**" not in autofill_profile(tex, [])["profile"]["work"][0]["bullets"][0]
 
 
 def test_the_extension_sample_is_this_exports_output():
     """Regenerate with: python -c 'from tests.test_autofill import write_sample; write_sample()'"""
-    assert json.loads(EXTENSION_SAMPLE.read_text(encoding="utf-8")) == autofill_profile(SAMPLE, _facts())
+    assert json.loads(EXTENSION_SAMPLE.read_text(encoding="utf-8")) == autofill_profile(SAMPLE, NOTES)
 
 
 def write_sample() -> None:
-    EXTENSION_SAMPLE.write_text(json.dumps(autofill_profile(SAMPLE, _facts()), indent=2) + "\n", encoding="utf-8")
+    EXTENSION_SAMPLE.write_text(json.dumps(autofill_profile(SAMPLE, NOTES), indent=2) + "\n", encoding="utf-8")
 
 
 def test_export_through_the_bridge(tmp_path):
     h = Harness(tmp_path)
     try:
-        assert h.err("autofill_profile")["kind"] == "no_base_resume"
+        assert h.err("export_autofill")["kind"] == "no_document"
         h.ok("import_base_resume", path=str(FIXTURES / "sample_resume.tex"))
         out = tmp_path / "profile.json"
         assert h.ok("export_autofill", path=str(out)) == str(out)

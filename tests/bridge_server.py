@@ -17,7 +17,8 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from app.bridge import Backend, Bridge
+from app.backend import Backend
+from app.bridge import Bridge
 from app.core.db import Db
 from app.core.secrets import MemoryStore
 
