@@ -6,6 +6,7 @@
  * site not listed, is matched by its label instead (keys.ts).
  */
 import type { Profile } from "../profile";
+import HOSTS from "./hosts.json";
 import type { FillReport } from "./engine";
 import { type FieldKey, keyForLabel } from "./keys";
 import { addSuccessFactorsRows } from "./successfactors";
@@ -233,6 +234,16 @@ export const successFactors: Site = {
 };
 
 export const SITES: Site[] = [greenhouse, lever, ashby, workday, successFactors];
+
+/** Whether an address is on one of the job sites the button shows up on (hosts.json), known by name or not. */
+export function onJobSite(href: string): boolean {
+  try {
+    const { hostname } = new URL(href);
+    return HOSTS.some((host) => hostname === host || hostname.endsWith(`.${host}`));
+  } catch {
+    return false;
+  }
+}
 
 /** The known site for a page address, or null for "match by label only". */
 export function siteFor(href: string): Site | null {

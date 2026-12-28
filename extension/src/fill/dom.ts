@@ -5,6 +5,7 @@
  * Setting it through the browser's own value setter and then firing "input" and
  * "change" makes the page see the change as typing.
  */
+import { hostOf, queryDeep, treeOf } from "./deep";
 import { bestChoice } from "./keys";
 
 export type Control = HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement;
@@ -24,7 +25,7 @@ export function isFillable(el: Element): el is Control {
 export function isVisible(el: HTMLElement): boolean {
   if ((el as Control).disabled || ((el as HTMLInputElement).readOnly && !(el instanceof HTMLSelectElement))) return false;
   if (el instanceof HTMLInputElement && el.type === "file") return !el.closest("[hidden], [aria-hidden='true']");
-  for (let node: HTMLElement | null = el; node; node = node.parentElement) {
+  for (let node: HTMLElement | null = el; node; node = node.parentElement ?? hostOf(node)) {
     if (node.hidden || node.getAttribute("aria-hidden") === "true") return false;
     const style = node.style;
     if (style && (style.display === "none" || style.visibility === "hidden")) return false;
@@ -47,7 +48,7 @@ export function labelOf(el: HTMLElement): string {
   if (labelledBy) {
     const joined = labelledBy
       .split(/\s+/)
-      .map((id) => text(el.ownerDocument.getElementById(id)))
+      .map((id) => text(treeOf(el).getElementById(id)))
       .join(" ")
       .trim();
     if (joined) return joined;
@@ -65,11 +66,11 @@ export function labelOf(el: HTMLElement): string {
     const legend = el.closest("fieldset")?.querySelector("legend");
     if (legend) return text(legend);
     const group = el.closest("[role='radiogroup'], [role='group']");
-    const groupLabel = group?.getAttribute("aria-label") ?? text(group?.getAttribute("aria-labelledby") ? el.ownerDocument.getElementById(group.getAttribute("aria-labelledby")!) : null);
+    const groupLabel = group?.getAttribute("aria-label") ?? text(group?.getAttribute("aria-labelledby") ? treeOf(el).getElementById(group.getAttribute("aria-labelledby")!) : null);
     if (groupLabel) return groupLabel;
   } else {
     if (el.id) {
-      const forLabel = el.ownerDocument.querySelector(`label[for="${CSS.escape(el.id)}"]`);
+      const forLabel = treeOf(el).querySelector(`label[for="${CSS.escape(el.id)}"]`);
       if (text(forLabel)) return text(forLabel);
     }
     const wrapping = el.closest("label");
@@ -87,13 +88,16 @@ export function labelOf(el: HTMLElement): string {
       if (inside && !inside.contains(el) && text(inside)) return text(inside);
     }
   }
-  return (el as HTMLInputElement).placeholder?.trim() || el.getAttribute("name") || "";
+  // Inside a web component, the component is what carries the label.
+  const host = hostOf(el);
+  const outside = host && (host.getAttribute("label")?.trim() || labelOf(host));
+  return outside || (el as HTMLInputElement).placeholder?.trim() || el.getAttribute("name") || "";
 }
 
 /** The label of one choice in a radio group or checkbox list. */
 export function choiceLabel(input: HTMLInputElement): string {
   if (input.id) {
-    const forLabel = input.ownerDocument.querySelector(`label[for="${CSS.escape(input.id)}"]`);
+    const forLabel = treeOf(input).querySelector(`label[for="${CSS.escape(input.id)}"]`);
     if (text(forLabel)) return text(forLabel);
   }
   return text(input.closest("label")) || input.getAttribute("aria-label") || input.value;
@@ -276,10 +280,9 @@ export async function waitFor<T extends Element>(find: () => T[], timeoutMs = 15
 function optionsFor(trigger: HTMLElement): HTMLElement[] {
   const doc = trigger.ownerDocument;
   const listId = trigger.getAttribute("aria-controls") || trigger.getAttribute("aria-owns");
-  const list = listId ? doc.getElementById(listId) : null;
-  const scope: ParentNode = list ?? doc;
+  const list = listId ? (treeOf(trigger).getElementById(listId) ?? doc.getElementById(listId)) : null;
   // Chosen-item chips (Workday's selectedItem) have role="option" too; they're answers, not a list.
-  return Array.from(scope.querySelectorAll<HTMLElement>("[role='option']")).filter(
+  return queryDeep(list ?? doc, "[role='option']").filter(
     (o) => o.getAttribute("aria-disabled") !== "true" && !o.closest("[data-automation-id='selectedItemList']"),
   );
 }

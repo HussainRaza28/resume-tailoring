@@ -4,7 +4,8 @@
  * Walks every visible field in page order, works out what it asks for, and
  * answers it. It never submits, never clicks Next or Save, never ticks a
  * consent box, and never overwrites a field that already has an answer.
- * Open questions ("Why do you want to work here?") are left blank on purpose.
+ * Open questions ("Why do you want to work here?") are left blank on purpose,
+ * unless the person has saved an answer to that very question.
  *
  * The report lists what was filled and what was left for the person: fields
  * it couldn't match, open questions, and fields the profile has no answer for.
@@ -34,10 +35,13 @@ import {
   isDatePicker,
 } from "./dom";
 import { dateForField, patternFor, wantsFullDate } from "./dates";
+import { findAnswer } from "./answers";
+import { queryDeep, treeOf } from "./deep";
 import {
   ENTRY_KEYS,
   type FieldKey,
   OPTIONAL_KEYS,
+  keyForAttributes,
   keyForLabel,
   keyInSection,
   looksLikeEssay,
@@ -66,6 +70,13 @@ export interface FillReport {
    * field marked invalid. Retried once first. Also in ``left``.
    */
   notAccepted?: HTMLElement[];
+  /** Fields answered from the person's own saved answers. Also in ``filled``. */
+  saved?: HTMLElement[];
+  /**
+   * Fields nothing in the profile answers, as they were found, for keeping
+   * what the person answers there (learn.ts). A part of the ones in ``left``.
+   */
+  unanswered?: Candidate[];
   /** The label each reported field was matched by, for the summary. */
   labels?: Map<HTMLElement, string>;
 }
@@ -75,7 +86,7 @@ export interface FillOptions {
   pauseMs?: number;
 }
 
-type Candidate =
+export type Candidate =
   | { kind: "control"; el: Control }
   | { kind: "group"; el: HTMLElement; inputs: HTMLInputElement[] }
   | { kind: "buttons"; el: HTMLElement; buttons: HTMLButtonElement[] }
@@ -85,12 +96,33 @@ type Candidate =
 
 const YES_NO = new Set(["yes", "no"]);
 
+const PERSON = new Set<FieldKey>(["firstName", "lastName", "fullName"]);
+const JOB = new Set<FieldKey>([
+  "linkedin", "github", "workAuthorized", "needsSponsorship", "sponsorshipNow", "sponsorshipFuture", "school", "currentCompany", "currentTitle", "heardFrom",
+  "salary", "yearsExperience",
+]);
+
+/**
+ * Whether a page on a site the extension doesn't know holds a job application:
+ * a resume upload beside a name or email, or a name, an email and something
+ * only an employer asks. A checkout or a sign-up form has the first two only.
+ */
+export function looksLikeApplication(root: ParentNode): boolean {
+  const keys = new Set<FieldKey | null>();
+  for (const c of candidates(root)) {
+    const el = c.kind === "group" ? c.inputs[0] : c.el;
+    keys.add(keyOf(el, labelOf(el), null));
+  }
+  const person = [...PERSON].some((k) => keys.has(k));
+  if (keys.has("resume")) return person || keys.has("email");
+  return person && keys.has("email") && [...JOB].some((k) => keys.has(k));
+}
+
 /** Every field on the page, once each, in page order. Radio groups and Yes/No button pairs count as one. */
 export function candidates(root: ParentNode): Candidate[] {
   const out: Candidate[] = [];
   const seen = new Set<Element>();
-  const nodes = root.querySelectorAll<HTMLElement>("input, select, textarea, button, [role='combobox'], [ui5-date-picker], ui5-date-picker");
-  for (const el of Array.from(nodes)) {
+  for (const el of queryDeep(root, "input, select, textarea, button, [role='combobox'], [ui5-date-picker], ui5-date-picker")) {
     if (seen.has(el) || !isVisible(el)) continue;
     if (isDatePicker(el) || el.hasAttribute("ui5-date-picker")) {
       seen.add(el);
@@ -135,7 +167,9 @@ export function candidates(root: ParentNode): Candidate[] {
   return out;
 }
 
-function groupOf(input: HTMLInputElement, root: ParentNode): HTMLInputElement[] {
+function groupOf(input: HTMLInputElement, within: ParentNode): HTMLInputElement[] {
+  const tree = treeOf(input);
+  const root = tree instanceof ShadowRoot ? tree : within;
   if (input.name) {
     const named = Array.from(root.querySelectorAll<HTMLInputElement>(`input[type='${input.type}']`)).filter(
       (x) => x.name === input.name && isVisible(x),
@@ -154,11 +188,24 @@ function groupOf(input: HTMLInputElement, root: ParentNode): HTMLInputElement[] 
  * the light of its section ("Start Date" under Work Experience is the role's
  * start). Null for an open question.
  */
-function keyOf(el: HTMLElement, label: string, site: Site | null): FieldKey | null {
+export function keyOf(el: HTMLElement, label: string, site: Site | null): FieldKey | null {
   const named = site?.keyFor(el) ?? null;
   if (named) return named;
-  if (el instanceof HTMLTextAreaElement || looksLikeEssay(label)) return null;
-  return keyInSection(label, sectionOf(el)) ?? keyForLabel(label);
+  if (isTyped(el)) {
+    if (el instanceof HTMLTextAreaElement || looksLikeEssay(label)) return null;
+  } else if (AGREEMENT.test(label.toLowerCase())) return null;
+  const key = keyInSection(label, sectionOf(el)) ?? keyForLabel(label);
+  // "Name" over two boxes, or no label the rules know: the page's code says which is which.
+  return key && key !== "fullName" ? key : (keyForAttributes(el) ?? key);
+}
+
+// "I certify that I am at least 18": saying yes to that is the person's to do.
+const AGREEMENT = /\bi (hereby )?(certify|agree|acknowledge|consent|understand|attest|confirm|accept|authorize)\b/;
+
+/** Whether an answer is typed here, and not picked from choices. A long label on choices is only a long question. */
+function isTyped(el: HTMLElement): boolean {
+  if (el instanceof HTMLTextAreaElement) return true;
+  return el instanceof HTMLInputElement && !["radio", "checkbox", "file"].includes(el.type) && el.getAttribute("role") !== "combobox";
 }
 
 /**
@@ -201,7 +248,7 @@ export async function fillPage(
   options: FillOptions = {},
 ): Promise<FillReport> {
   const pauseMs = options.pauseMs ?? 25;
-  const report: FillReport = { filled: [], left: [], already: 0, skipped: [], failed: [], notAccepted: [], labels: new Map() };
+  const report: FillReport = { filled: [], left: [], already: 0, skipped: [], failed: [], notAccepted: [], saved: [], unanswered: [], labels: new Map() };
   // A site may fill parts of the page itself first, such as Workday's work and
   // education entries. Fields it handled are skipped below.
   const handled = new Set<HTMLElement>();
@@ -256,8 +303,17 @@ export async function fillPage(
     }
 
     let outcome: Outcome = "left";
+    // The person's own answer to this very question goes before anything the profile would say.
+    const own = isSingleBox || key === "resume" ? null : findAnswer(shownLabel, profile.answers);
+    const useOwn = async () => {
+      beginTrace();
+      outcome = await answer(c, own!.answer, site);
+      recordField(c.el, own!.answer, outcome);
+      if (outcome === "filled") report.saved!.push(c.el);
+    };
     const whole = key ? profileDate(key, profile, index) : null;
-    if (key === "resume") {
+    if (own?.same) await useOwn();
+    else if (key === "resume") {
       const ok = !!resume && c.kind === "control" && c.el instanceof HTMLInputElement && c.el.type === "file" && setFile(c.el, resume);
       outcome = ok ? "filled" : "left";
     } else if (key === "workCurrent" && isSingleBox) {
@@ -289,6 +345,10 @@ export async function fillPage(
       if (outcome === "left" && /^workEnd/.test(key) && profile.work[index]?.current) outcome = "skipped";
     }
 
+    // Close to a question they've answered before. An open question has to be the same one.
+    if (outcome === "left" && own && !own.same && !looksLikeEssay(label) && !(c.el instanceof HTMLTextAreaElement)) await useOwn();
+    if (outcome === "left" && !isSingleBox && key !== "resume" && !(key && ENTRY_KEYS[key])) report.unanswered!.push(c);
+
     // A field with nothing to put in it for a missing entry (a second role the
     // profile doesn't have) is the person's, like any other. A field whose value
     // didn't stick is the person's too, and is also reported as failed.
@@ -319,7 +379,8 @@ async function answer(c: Candidate, value: string, site: Site | null = null): Pr
   const done = (ok: boolean): Outcome => (ok ? "filled" : "left");
   switch (c.kind) {
     case "group":
-      return done(setChoice(c.inputs, value));
+      // A saved answer to "check all that apply" is one choice a line.
+      return done(value.split("\n").map((one) => setChoice(c.inputs, one)).some(Boolean));
     case "buttons":
       return done(setButtonChoice(c.buttons, value));
     case "combobox":
@@ -340,8 +401,14 @@ async function answer(c: Candidate, value: string, site: Site | null = null): Pr
         if (el.getAttribute("data-uxi-widget-type") === "selectinput") return fromTaken(await pickFromSearch(el, value));
         return done(await setSearchBox(el, value));
       }
+      if (el instanceof HTMLInputElement && el.type === "number") {
+        // "$35 an hour" in a box that takes only numbers.
+        const number = value.replace(/,(?=\d{3})/g, "").match(/\d+(\.\d+)?/)?.[0];
+        return !number ? "left" : (await setTextChecked(el, number)) ? "filled" : "failed";
+      }
       if (el instanceof HTMLInputElement && el.type === "date") {
-        // "05/18/2027" back to the date input's own "2027-05-18".
+        // "05/18/2027" back to the date input's own "2027-05-18", which a saved answer already is.
+        if (/^\d{4}-\d{2}-\d{2}$/.test(value)) return (await setTextChecked(el, value)) ? "filled" : "failed";
         const [m, d, y] = value.split("/");
         if (!y) return "left";
         return (await setTextChecked(el, `${y}-${m}-${d}`)) ? "filled" : "failed";
@@ -349,6 +416,7 @@ async function answer(c: Candidate, value: string, site: Site | null = null): Pr
       if (el instanceof HTMLInputElement && el.type === "month") {
         // "05/2027" back to the month input's own "2027-05".
         const [m, y] = value.split("/");
+        if (!y) return "left";
         return (await setTextChecked(el, `${y}-${m}`)) ? "filled" : "failed";
       }
       // A site that needs real typing for text (Workday) types it, and checks it on the element as it is now.
