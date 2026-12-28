@@ -12,13 +12,22 @@
 import type { FillReport } from "./fill/engine";
 
 const HOST_ID = "tailor-autofill-summary";
-// The app's warning amber, for fields left for the person.
-const OUTLINE = "2px solid #e5a93b";
+// Amber, for fields left for the person. It has to show on any page.
+const OUTLINE = "2px solid #e09a1f";
 
-/** The app's font, for the button and banner drawn into job sites' pages. */
-export const PAGE_STYLE = `:host { --font: "Inter Variable", "Inter", system-ui, -apple-system, "Segoe UI", sans-serif; }`;
+/** The app's colors, for the button and banner drawn into job sites' pages. */
+export const PAGE_STYLE = `
+  :host { --font: "Hanken Grotesk Variable", "Hanken Grotesk", system-ui, -apple-system, "Segoe UI", sans-serif;
+          --surface: #ffffff; --ink: #161a24; --ink-2: #4b5263; --line: #e3e5eb; --hover: rgb(22 26 36 / 0.06); --accent: #2b50e0;
+          --good: #14754a; --warn: #b26a00; --primary: #1a2030; --primary-hover: #2a3146; --on-primary: #ffffff;
+          --shadow: 0 0 0 1px rgb(22 26 36 / 0.08), 0 4px 8px -2px rgb(22 26 36 / 0.08), 0 16px 40px -8px rgb(22 26 36 / 0.28); }
+  @media (prefers-color-scheme: dark) {
+    :host { --surface: #20242d; --ink: #e9ebf1; --ink-2: #b3b9c7; --line: #3b4150; --hover: rgb(233 235 241 / 0.08); --accent: #8ba2ff;
+            --good: #6fcf9f; --warn: #e9b366; --primary: #e9ebf1; --primary-hover: #ffffff; --on-primary: #161a24;
+            --shadow: 0 0 0 1px rgb(233 235 241 / 0.12), 0 16px 40px -8px rgb(0 0 0 / 0.6); }
+  }`;
 
-type Summary = Pick<FillReport, "filled" | "left"> & Partial<Pick<FillReport, "skipped" | "failed" | "notAccepted" | "labels">>;
+type Summary = Pick<FillReport, "filled" | "left"> & Partial<Pick<FillReport, "skipped" | "failed" | "notAccepted" | "saved" | "labels">>;
 
 export function summaryText(report: Summary): string {
   const filled = report.filled.length;
@@ -44,8 +53,10 @@ export interface ReportGroup {
 export function reportGroups(report: Summary): ReportGroup[] {
   const name = (el: HTMLElement) => report.labels?.get(el) || el.getAttribute("name") || el.id || el.tagName.toLowerCase();
   const own = new Set([...(report.failed ?? []), ...(report.notAccepted ?? [])]);
+  const saved = new Set(report.saved ?? []);
   return [
-    { title: "Filled", labels: report.filled.map(name) },
+    { title: "From your saved answers", labels: (report.saved ?? []).map(name) },
+    { title: "Filled", labels: report.filled.filter((el) => !saved.has(el)).map(name) },
     { title: "Skipped", labels: (report.skipped ?? []).map(name) },
     { title: "Didn't stick", labels: (report.failed ?? []).map(name) },
     { title: "Filled but not accepted", labels: (report.notAccepted ?? []).map(name) },
@@ -78,13 +89,13 @@ export function highlight(elements: HTMLElement[]): void {
   }
 }
 
-/** Show the summary line in the corner of the page until it's closed or 12 seconds pass. */
 /** Debug mode's part of the banner: whether the report is on the clipboard, and a button to copy it again. */
 export interface DebugCopy {
   copied: boolean;
   copy: () => Promise<boolean>;
 }
 
+/** Show the summary line in the corner of the page until it's closed or 12 seconds pass. */
 export function showSummary(doc: Document, report: Summary, debug?: DebugCopy): HTMLElement {
   doc.getElementById(HOST_ID)?.remove();
   const host = doc.createElement("div");
@@ -92,28 +103,26 @@ export function showSummary(doc: Document, report: Summary, debug?: DebugCopy): 
   const root = host.attachShadow({ mode: "open" });
   root.innerHTML = `
     <style>${PAGE_STYLE}
-      .box { position: fixed; right: 20px; bottom: 76px; z-index: 2147483647; display: flex; gap: 12px; align-items: center;
-             padding: 12px 10px 12px 16px; border-radius: 12px; background: #171615; color: #f4f4f2;
-             border: 1px solid rgba(255, 255, 255, 0.08); font: 500 14px/1.3 var(--font);
-             box-shadow: 0 18px 40px -18px rgba(0, 0, 0, 0.7), 0 0 0 1px rgba(0, 0, 0, 0.2);
-             animation: rise 220ms cubic-bezier(0.22, 1, 0.36, 1); }
-      @keyframes rise { from { opacity: 0; transform: translateY(6px); } }
-      @media (prefers-reduced-motion: reduce) { .box { animation: none; } }
-      .dot { width: 8px; height: 8px; border-radius: 50%; background: #e5a93b; flex: none; }
-      .done .dot { background: #c6f24e; }
-      button { border: 0; border-radius: 999px; width: 26px; height: 26px; background: transparent; color: #b5b1aa;
-               font: inherit; font-size: 16px; cursor: pointer; }
-      button:hover { background: #242220; color: #f4f4f2; }
-      .wrap { position: fixed; right: 20px; bottom: 76px; z-index: 2147483647; display: grid; justify-items: end; gap: 8px; }
-      .wrap .box { position: static; }
-      details { max-width: 340px; max-height: 46vh; overflow: auto; padding: 10px 14px; border-radius: 12px; background: #171615;
-                color: #b5b1aa; border: 1px solid rgba(255, 255, 255, 0.08); font: 400 12px/1.45 var(--font); }
-      summary { cursor: pointer; color: #f4f4f2; font-weight: 500; }
-      h4 { margin: 10px 0 2px; font-size: 12px; color: #f4f4f2; }
-      ul { margin: 0; padding-left: 16px; }
-      .debug { display: flex; gap: 10px; align-items: center; padding: 8px 10px 8px 14px; border-radius: 12px; background: #171615;
-               color: #b5b1aa; border: 1px solid rgba(255, 255, 255, 0.08); font: 400 12px/1.3 var(--font); }
-      .debug button { width: auto; height: 26px; padding: 0 10px; border: 1px solid rgba(255, 255, 255, 0.12); font-size: 12px; color: #f4f4f2; }
+      .wrap { position: fixed; right: 20px; bottom: 72px; z-index: 2147483647; width: 320px; max-width: calc(100vw - 40px); box-sizing: border-box;
+              border-radius: 12px; background: var(--surface); color: var(--ink); box-shadow: var(--shadow); font: 400 13px/1.45 var(--font);
+              transition: opacity 180ms cubic-bezier(0.23, 1, 0.32, 1), transform 180ms cubic-bezier(0.23, 1, 0.32, 1); }
+      @starting-style { .wrap { opacity: 0; transform: translateY(6px); } }
+      @media (prefers-reduced-motion: reduce) { .wrap { transition: none; } }
+      .box { display: flex; gap: 10px; align-items: center; padding: 12px 10px 12px 16px; font-size: 14px; font-weight: 600; }
+      .text { flex: 1; }
+      .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--warn); flex: none; }
+      .done .dot { background: var(--good); }
+      button { width: 28px; height: 28px; border: 0; border-radius: 6px; background: transparent; color: var(--ink-2);
+               font: 400 18px/1 var(--font); cursor: pointer; }
+      button:hover { background: var(--hover); color: var(--ink); }
+      button:focus-visible, summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+      details { max-height: 46vh; overflow: auto; padding: 10px 16px; border-top: 1px solid var(--line); color: var(--ink-2); overflow-wrap: anywhere; }
+      summary { cursor: pointer; color: var(--ink); font-weight: 500; }
+      h4 { margin: 12px 0 2px; font-size: 13px; font-weight: 600; color: var(--ink); }
+      ul { margin: 0; padding-left: 18px; }
+      .debug { display: flex; gap: 10px; align-items: center; justify-content: space-between; padding: 8px 10px 8px 16px;
+               border-bottom: 1px solid var(--line); color: var(--ink-2); }
+      .debug button { width: auto; padding: 0 10px; font-size: 13px; font-weight: 500; color: var(--ink); box-shadow: inset 0 0 0 1px var(--line); }
     </style>
     <div class="wrap">
       <div class="box" role="status"><span class="dot"></span><span class="text"></span><button type="button" aria-label="Close">×</button></div>
@@ -162,4 +171,24 @@ export function showSummary(doc: Document, report: Summary, debug?: DebugCopy): 
   }
   doc.body.append(host);
   return host;
+}
+
+const NOTE_ID = "tailor-autofill-note";
+
+/** A line in the corner that goes away by itself: an answer was saved. */
+export function showNote(doc: Document, text: string): void {
+  doc.getElementById(NOTE_ID)?.remove();
+  const host = doc.createElement("div");
+  host.id = NOTE_ID;
+  const root = host.attachShadow({ mode: "open" });
+  root.innerHTML = `
+    <style>${PAGE_STYLE}
+      p { position: fixed; right: 20px; bottom: 72px; z-index: 2147483647; box-sizing: border-box; max-width: min(320px, calc(100vw - 40px)); margin: 0; padding: 10px 14px;
+          border-radius: 10px; background: var(--surface); color: var(--ink); box-shadow: var(--shadow); font: 500 13px/1.4 var(--font); }
+    </style><p role="status"></p>`;
+  root.querySelector("p")!.textContent = text;
+  doc.body.append(host);
+  // The note sits over the summary, which has been read by the time an answer is typed.
+  doc.getElementById(HOST_ID)?.remove();
+  setTimeout(() => host.remove(), 4_000);
 }

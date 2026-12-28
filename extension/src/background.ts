@@ -1,5 +1,7 @@
 /**
- * The extension's service worker: real keyboard and mouse input for Autofill.
+ * The extension's service worker. It keeps the backup file up to date, adds
+ * the Autofill button to every site when the person asks for that, and sends
+ * real keyboard and mouse input for Autofill.
  *
  * Some pages (Workday's date boxes, search lists and dropdowns) ignore input a
  * script fakes with dispatched events, because those events aren't trusted.
@@ -12,6 +14,25 @@
  * "Tailor Autofill started debugging this browser"; it goes away on detach.
  * Nothing else is read or sent: only these input commands.
  */
+import { backupPath, backupText, hasContent, makeBackup } from "./backup";
+import { keep } from "./fill/answers";
+import type { FieldKey } from "./fill/keys";
+import { type Profile, loadProfile, saveProfile } from "./profile";
+import { loadSettings, saveSettings } from "./settings";
+
+/** An answer the person gave on a job site, to add to their profile. */
+export interface KeepMessage {
+  type: "keep";
+  label: string;
+  key: FieldKey | null;
+  answer: string;
+  what: string;
+}
+/** The profile page closing with something typed in the last moment. */
+export interface SaveMessage {
+  type: "save";
+  profile: Profile;
+}
 
 type Message =
   | { type: "trusted"; action: "attach" | "detach" }
@@ -82,4 +103,111 @@ chrome.runtime.onMessage.addListener((message: Message, sender, reply) => {
     (e) => reply({ ok: false, error: String((e as Error)?.message ?? e) }),
   );
   return true;
+});
+
+// ── saving for pages that are closing ─────────────────────────────
+
+let saving: Promise<unknown> = Promise.resolve();
+
+chrome.runtime.onMessage.addListener((message: KeepMessage | SaveMessage, _sender, reply) => {
+  if (message?.type !== "keep" && message?.type !== "save") return false;
+  // One at a time: each save starts from the profile the one before it wrote.
+  const done = saving.then(async () => {
+    if (message.type === "save") return saveProfile(message.profile).then(() => true);
+    const next = keep(await loadProfile(), message.label, message.key, message.answer);
+    if (next) await saveProfile(next, message.what);
+    return next !== null;
+  });
+  saving = done.catch(() => undefined);
+  done.then(reply, () => reply(false));
+  return true;
+});
+
+// ── the backup file ───────────────────────────────────────────────
+
+const BACKUP = "backup";
+/** Chrome cuts a data: address off at 2 MB, and base64 makes the text a third longer. */
+const DATA_URL_LIMIT = 1_400_000;
+
+// Written half a minute after the last change, so typing makes one file and not fifty.
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area === "local" && (changes.profile || changes.resume)) void chrome.alarms.create(BACKUP, { delayInMinutes: 0.5 });
+});
+chrome.alarms.onAlarm.addListener((alarm) => {
+  if (alarm.name === BACKUP) void saveBackupFile();
+});
+
+function base64(text: string): string {
+  const bytes = new TextEncoder().encode(text);
+  let out = "";
+  for (let i = 0; i < bytes.length; i += 0x8000) out += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(out);
+}
+
+/** Save the backup over this install's file for the month, without Chrome's download bubble. */
+async function saveBackupFile(): Promise<void> {
+  const settings = await loadSettings();
+  const backup = await makeBackup();
+  if (!settings.backupFile || !hasContent(backup.profile)) return;
+  const { installTag } = await chrome.storage.local.get(["installTag"]);
+  const tag = (installTag as string | undefined) ?? crypto.randomUUID().slice(0, 4);
+  if (!installTag) await chrome.storage.local.set({ installTag: tag });
+  const quiet = (on: boolean) => chrome.downloads.setUiOptions({ enabled: !on }).catch(() => undefined);
+  await quiet(true);
+  try {
+    const id = await chrome.downloads.download({
+      url: `data:application/json;base64,${base64(backupText(backup, DATA_URL_LIMIT))}`,
+      filename: backupPath(tag),
+      conflictAction: "overwrite",
+      saveAs: false,
+    });
+    const error = await finished(id);
+    if (!error) await chrome.storage.local.set({ lastBackup: { at: Date.now(), path: backupPath(tag) } });
+    // Chrome can be set to ask where every download goes. Someone who closed that question doesn't want it again.
+    else if (error === "USER_CANCELED") await saveSettings({ ...settings, backupFile: false });
+  } finally {
+    await quiet(false);
+  }
+}
+
+/** Wait for a download to end. The reason it stopped, or "" when the file is saved. */
+function finished(id: number): Promise<string> {
+  return new Promise((resolve) => {
+    const check = async () => {
+      const [item] = await chrome.downloads.search({ id });
+      if (item && item.state === "in_progress") return;
+      chrome.downloads.onChanged.removeListener(changed);
+      resolve(item?.state === "complete" ? "" : (item?.error ?? "gone"));
+    };
+    const changed = (delta: chrome.downloads.DownloadDelta) => {
+      if (delta.id === id && delta.state) void check();
+    };
+    chrome.downloads.onChanged.addListener(changed);
+    void check();
+  });
+}
+
+// ── the button on any site ────────────────────────────────────────
+
+const ANY_SITE = { origins: ["*://*/*"] };
+
+/** The Autofill button goes on every site for as long as the person lets the extension see every site (the profile page asks). */
+async function followPermission(): Promise<void> {
+  const allowed = await chrome.permissions.contains(ANY_SITE);
+  const [script] = await chrome.scripting.getRegisteredContentScripts({ ids: ["any-site"] });
+  if (allowed && !script) {
+    await chrome.scripting.registerContentScripts([
+      { id: "any-site", matches: ANY_SITE.origins, js: ["content.js"], runAt: "document_idle", allFrames: true },
+    ]);
+  } else if (!allowed && script) {
+    await chrome.scripting.unregisterContentScripts({ ids: ["any-site"] });
+  }
+}
+chrome.permissions.onAdded.addListener(() => void followPermission());
+chrome.permissions.onRemoved.addListener(() => void followPermission());
+
+chrome.runtime.onInstalled.addListener(({ reason }) => {
+  void followPermission();
+  // A first install has nothing in it: the profile page is where to start, or to bring a backup back.
+  if (reason === "install") void chrome.runtime.openOptionsPage();
 });
