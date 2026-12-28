@@ -21,7 +21,7 @@ from tests.http_stub import Stub
 
 ROOT = Path(__file__).parent.parent
 SAMPLE_TEX = (ROOT / "tests" / "fixtures" / "sample_resume.tex").read_text(encoding="utf-8")
-SAMPLE_PDF = (ROOT / "ui" / "public" / "mock" / "sample-base.pdf").read_bytes()
+SAMPLE_PDF = (ROOT / "tests" / "fixtures" / "sample_resume.pdf").read_bytes()
 NOTES = "TrailMap is used by 140 members of the hiking club.\nBudget Bot reads CSV exports from 3 banks.\n"
 
 

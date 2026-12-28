@@ -1,9 +1,10 @@
-"""A test-only HTTP front for the real Python bridge.
+"""An HTTP front for the real Python bridge, for developing and testing the interface in a browser.
 
-The desktop end-to-end test (ui/e2e/desktop.spec.ts) opens the built interface
-from a file:// URL and stands in for pywebview by sending each `call` here.
-Streamed events are collected and sent back with the reply, and the page
-replays them. The app itself never runs a server; this exists only for tests.
+`npm run dev` and the browser tests (ui/e2e) stand in for pywebview by sending
+each `call` here. The reply is one JSON object per line: the streamed events as
+they happen, then the result. Each path has a backend of its own (/call,
+/some-test), made on its first call, so tests can run side by side. Job lists and postings are made up (sample_web),
+so nothing here reaches the internet. The app itself never runs a server.
 
     uv run python -m tests.bridge_server --port 4174
 """
@@ -14,40 +15,45 @@ import argparse
 import json
 import tempfile
 import threading
+import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from queue import Queue
 
 from app.backend import Backend
 from app.bridge import Bridge
 from app.core.db import Db
 from app.core.secrets import MemoryStore
+from tests import sample_web
 
 SAMPLE = Path(__file__).parent / "fixtures" / "sample_resume.tex"
 
 
-def make_bridge() -> tuple[Bridge, dict[str, list[dict]]]:
+def make_bridge(resume: bool = True) -> tuple[Bridge, dict[str, Queue]]:
     data_dir = Path(tempfile.mkdtemp(prefix="tailor-e2e-")) / "private"
-    events: dict[str, list[dict]] = {}
-    lock = threading.Lock()
+    streams: dict[str, Queue] = {}
 
     def emit(channel: str, event: dict) -> None:
-        with lock:
-            events.setdefault(channel, []).append(event)
+        if channel in streams:
+            streams[channel].put({"channel": channel, "event": event})
 
     backend = Backend(data_dir, Db(":memory:"), MemoryStore(), emit=emit)
     bridge = Bridge(backend)
-    bridge.call("import_base_resume", {"path": str(SAMPLE)})
+    if resume:
+        bridge.call("import_base_resume", {"path": str(SAMPLE)})
     bridge.call("set_setting", {"key": "provider", "value": "demo"})
     bridge.call("set_setting", {"key": "export_dir", "value": str(data_dir.parent / "exports")})
     (data_dir.parent / "exports").mkdir()
-    return bridge, events
+    return bridge, streams
 
 
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--port", type=int, default=4174)
     port = parser.parse_args().port
-    bridge, events = make_bridge()
+    sample_web.install()
+    backends: dict[str, tuple[Bridge, dict[str, Queue]]] = {}
+    making = threading.Lock()
 
     class Handler(BaseHTTPRequestHandler):
         def _headers(self, status: int) -> None:
@@ -66,14 +72,28 @@ def main() -> None:
 
         def do_POST(self) -> None:
             body = json.loads(self.rfile.read(int(self.headers["content-length"])))
-            reply = bridge.call(body["command"], body.get("args") or {})
-            channel = (body.get("args") or {}).get("onEvent")
-            sent = events.pop(channel, []) if channel else []
+            with making:
+                if self.path not in backends:
+                    backends[self.path] = make_bridge(resume="no-resume" not in self.path)
+            bridge, streams = backends[self.path]
+            args = body.get("args") or {}
+            channel = str(args.get("onEvent") or uuid.uuid4())
+            lines = streams.setdefault(channel, Queue())
+            worker = threading.Thread(target=lambda: lines.put({"reply": bridge.call(body["command"], args)}))
+            worker.start()
             try:
                 self._headers(200)
-                self.wfile.write(json.dumps({"reply": reply, "events": sent}).encode())
-            except BrokenPipeError:
-                pass  # the test that asked has already finished and closed its page
+                while True:
+                    line = lines.get()
+                    self.wfile.write(json.dumps(line).encode() + b"\n")
+                    self.wfile.flush()
+                    if "reply" in line:
+                        break
+            except (BrokenPipeError, ConnectionResetError):
+                pass  # the page that asked has already closed
+            finally:
+                worker.join()
+                streams.pop(channel, None)
 
         def log_message(self, *_args) -> None:
             pass
